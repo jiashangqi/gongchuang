@@ -12,3 +12,10 @@
 # Python
 __pycache__/
 *.pyc
+
+# 本地模型 / 设计文档（不公开，仅本地使用）
+/1.FCStd
+/太阳能.stp
+/太阳能电动车机械系统设计方案.docx
+/太阳能电动车机械系统设计方案_第5部分修订.docx
+/coordinate.csv
