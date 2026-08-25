@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>小车凸轮设计与运动分析软件 V1.4</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+
+  <!-- ===================== 标题栏 ===================== -->
+  <header id="titlebar">
+    <span id="appicon">
+      <svg viewBox="0 0 16 16" width="16" height="16"><circle cx="8" cy="8" r="5" fill="none" stroke="#2a6ebb" stroke-width="1.6"/><circle cx="8" cy="8" r="1.6" fill="#2a6ebb"/><path d="M8 1v3M8 12v3M1 8h3M12 8h3" stroke="#2a6ebb" stroke-width="1.4"/></svg>
+    </span>
+    <span id="apptitle">小车凸轮设计与运动分析软件 V1.4 — [默认项目 *]</span>
+    <span class="win-btns">
+      <button class="wbtn" title="最小化"><svg viewBox="0 0 10 10" width="10" height="10"><path d="M0 5h10" stroke="currentColor"/></svg></button>
+      <button class="wbtn" title="最大化"><svg viewBox="0 0 10 10" width="10" height="10"><rect x="0.5" y="0.5" width="9" height="9" fill="none" stroke="currentColor"/></svg></button>
+      <button class="wbtn wclose" title="关闭"><svg viewBox="0 0 10 10" width="10" height="10"><path d="M0 0l10 10M10 0L0 10" stroke="currentColor"/></svg></button>
+    </span>
+  </header>
+
+  <!-- ===================== 菜单栏 ===================== -->
+  <nav id="menubar">
+    <div class="menu"><button>文件(F)</button>
+      <div class="menu-drop">
+        <div class="menu-item" data-cmd="new">新建项目</div>
+        <div class="menu-item" data-cmd="open">打开项目… <span class="mi-hint">Ctrl+O</span></div>
+        <div class="menu-item" data-cmd="importcsv">导入路径CSV…</div>
+        <div class="menu-item" data-cmd="save">保存项目 <span class="mi-hint">Ctrl+S</span></div>
+        <div class="menu-sep"></div>
+        <div class="menu-item" data-cmd="exportpng">导出图像(PNG)…</div>
+        <div class="menu-sep"></div>
+        <div class="menu-item disabled">退出</div>
+      </div>
+    </div>
+    <div class="menu"><button>编辑(E)</button>
+      <div class="menu-drop">
+        <div class="menu-item disabled">撤销</div>
+        <div class="menu-item disabled">重做</div>
+        <div class="menu-sep"></div>
+        <div class="menu-item" data-cmd="addpoint">添加打卡点</div>
+      </div>
+    </div>
+    <div class="menu"><button>视图(V)</button>
+      <div class="menu-drop">
+        <div class="menu-item" data-cmd="fit">适应窗口</div>
+        <div class="menu-item" data-cmd="zoom1">缩放 1:1</div>
+        <div class="menu-sep"></div>
+        <div class="menu-item" data-cmd="togglegrid" id="miGrid">✓ 显示栅格</div>
+        <div class="menu-item" data-cmd="togglelegend" id="miLegend">✓ 显示图例</div>
+      </div>
+    </div>
+    <div class="menu"><button>计算(C)</button>
+      <div class="menu-drop">
+        <div class="menu-item" data-cmd="run">运行分析 <span class="mi-hint">F5</span></div>
+        <div class="menu-item" data-cmd="defaults">恢复默认参数</div>
+      </div>
+    </div>
+    <div class="menu"><button>工具(T)</button>
+      <div class="menu-drop">
+        <div class="menu-item disabled">压力角校核报告…</div>
+        <div class="menu-item disabled">凸轮加工刀位…</div>
+      </div>
+    </div>
+    <div class="menu"><button>窗口(W)</button>
+      <div class="menu-drop">
+        <div class="menu-item disabled">层叠</div>
+        <div class="menu-item disabled">平铺</div>
+      </div>
+    </div>
+    <div class="menu"><button>帮助(H)</button>
+      <div class="menu-drop">
+        <div class="menu-item" data-cmd="about">关于本软件…</div>
+      </div>
+    </div>
+    <span id="verinfo">工程分析版 · 单位: mm / deg</span>
+  </nav>
+
+  <!-- ===================== 工具栏 ===================== -->
+  <div id="toolbar">
+    <button class="tbtn" data-cmd="new" title="新建项目">
+      <svg viewBox="0 0 14 14"><path d="M3 1h6l2.5 2.5V13H3z" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M9 1v3h2.5" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>新建</button>
+    <button class="tbtn" data-cmd="open" title="打开项目 (JSON)">
+      <svg viewBox="0 0 14 14"><path d="M1 3.5h4l1.5 1.7H13V12H1z" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M1 6.5h12" stroke="currentColor" stroke-width="1.2"/></svg>打开</button>
+    <button class="tbtn" data-cmd="save" title="保存项目 (JSON)">
+      <svg viewBox="0 0 14 14"><rect x="1.5" y="1.5" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="4.5" y="1.5" width="5" height="3.5" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="3.8" y="8" width="6.4" height="4.5" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>保存</button>
+    <button class="tbtn" data-cmd="importcsv" title="从 CSV 导入路径坐标点表格 (每行: 序号,x,y 或 x,y, 分隔符可为逗号/分号/制表/空格)">
+      <svg viewBox="0 0 14 14"><rect x="1" y="2.5" width="12" height="9.5" fill="none" stroke="currentColor" stroke-width="1.1"/><path d="M1 5.5h12M5 2.5v9.5M9.5 2.5v9.5" stroke="currentColor" stroke-width="1.1"/></svg>导入CSV</button>
+    <span class="tsep"></span>
+    <button class="tbtn taccent" data-cmd="run" title="运行运动分析与凸轮综合">
+      <svg viewBox="0 0 14 14"><path d="M3.5 2l9 5-9 5z" fill="currentColor"/></svg>计算</button>
+    <button class="tbtn" id="btnRun" data-cmd="runanim" title="预览小车运动轨迹: 点击运行, 轨迹从发车点开始生成">
+      <svg viewBox="0 0 14 14"><path d="M2.5 1.5l9.5 5.5-9.5 5.5z" fill="currentColor"/></svg><span id="btnRunTxt">运行轨迹</span></button>
+    <label class="chk" title="参数修改后自动重新计算"><input type="checkbox" id="chkAuto" checked>自动重算</label>
+    <span class="tsep"></span>
+    <button class="tbtn" data-cmd="fit" title="适应窗口显示范围">
+      <svg viewBox="0 0 14 14"><circle cx="7" cy="7" r="3.2" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M7 0.5v3M7 10.5v3M0.5 7h3M10.5 7h3" stroke="currentColor" stroke-width="1.2"/></svg>适应视图</button>
+    <button class="tbtn" data-cmd="zoom1" title="按 1:1 比例显示">1:1</button>
+    <button class="tbtn" data-cmd="exportpng" title="导出三幅视图为 PNG">
+      <svg viewBox="0 0 14 14"><rect x="1" y="3.5" width="12" height="8.5" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/><circle cx="7" cy="7.8" r="2.4" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M4.5 3.5l1-2h3l1 2" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>导出PNG</button>
+    <span class="tflex"></span>
+    <span id="tbInfo">世界坐标系 XY · 长度单位 mm · 角度单位 °</span>
+  </div>
+
+  <!-- ===================== 主区 ===================== -->
+  <main id="main">
+
+    <!-- ---------- 左侧: 参数输入 ---------- -->
+    <aside id="left">
+      <div class="panel-title">参 数 输 入</div>
+
+      <div class="group">
+        <div class="group-title">小车参数</div>
+        <table class="ptable">
+          <tr><td class="lbl">主板尺寸 (长×宽)</td><td class="val2">
+            <input id="p_bd_l" type="number" step="10" value="360"><i>×</i><input id="p_bd_w" type="number" step="10" value="280"></td><td class="unit">mm</td></tr>
+          <tr><td class="lbl">小车类型</td><td class="val" colspan="2">
+            <select id="p_cartype">
+              <option value="flat" selected>平推型 (工作廓线=ρ=rb+h, 基圆对应直行)</option>
+              <option value="roller">滚子型 (工作廓线=理论廓线内偏置滚子半径)</option>
+            </select></td></tr>
+          <tr><td class="lbl">主动轮直径 D</td><td class="val"><input id="p_D" type="number" step="5" value="130"></td><td class="unit">mm</td></tr>
+          <tr><td class="lbl">总传动比 i <a class="q" title="自由输入可改: 回路总转角 = (路径长/主动轮周长)×360°÷i; 可行区间见分析结果 (凸轮总转角约束 300°~360°)">ⓘ</a></td><td class="val"><input id="p_i" type="number" step="0.5" value="38"></td><td class="unit">—</td></tr>
+          <tr><td class="lbl">转向偏距 e <a class="q" title="推程 h=e·tanδ: δ>0 凸出基圆(向右转), δ<0 凹入基圆(向左转); e 取负值则左右互换">ⓘ</a></td><td class="val"><input id="p_e" type="number" step="5" value="22"></td><td class="unit">mm</td></tr>
+          <tr><td class="lbl">凸轮厚度 B</td><td class="val"><input id="p_B" type="number" step="1" value="16"></td><td class="unit">mm</td></tr>
+          <tr><td class="lbl">凸轮基圆直径 d<sub>b</sub></td><td class="val"><input id="p_db" type="number" step="2" value="160"></td><td class="unit">mm</td></tr>
+          <tr><td class="lbl">滚子半径 r<sub>r</sub> <a class="q" title="仅滚子型从动件使用 (滚子型工作廓线=理论廓线内偏置 rr); 平推型无偏置, 此项不影响图形">ⓘ</a></td><td class="val"><input id="p_rr" type="number" step="0.5" value="3"></td><td class="unit">mm</td></tr>
+        </table>
+      </div>
+
+      <div class="group">
+        <div class="group-title">相对前轮坐标 <span class="ghint">(车体坐标系: X 轴 = 两轮连线法向 = 直走方向, 前轮在 +X 即向前; Y 轴沿两轮连线)</span></div>
+        <table class="ptable">
+          <tr><td class="lbl">主动轮坐标</td><td class="val2">
+            <input id="p_dw_x" type="number" step="10" value="-105"><i>×</i><input id="p_dw_y" type="number" step="10" value="-72.05"></td><td class="unit">mm</td></tr>
+          <tr><td class="lbl">从动轮坐标</td><td class="val2">
+            <input id="p_dn_x" type="number" step="10" value="-105"><i>×</i><input id="p_dn_y" type="number" step="10" value="110.8"></td><td class="unit">mm</td></tr>
+          <tr><td class="lbl">读卡器坐标</td><td class="val2">
+            <input id="p_rd_x" type="number" step="10" value="0"><i>×</i><input id="p_rd_y" type="number" step="10" value="20"></td><td class="unit">mm</td></tr>
+        </table>
+      </div>
+
+      <div class="group grow">
+        <div class="group-title">打卡点坐标 <span class="ghint">(第 1 个点为发车点, 自动沿路径切线出发; 末点回到发车点构成闭环; 路线必须经过每个打卡点有效范围, 默认容限 30mm, 参数 devtol 可调至 15mm)</span></div>
+        <div class="pt-tools">
+          <button class="sbtn" id="btnAddPt">＋ 添加点</button>
+          <button class="sbtn" id="btnDelLast">－ 删除末行</button>
+          <button class="sbtn" id="btnClearPts">清空</button>
+          <span class="tflex"></span><span class="ghint" id="ptCount"></span>
+        </div>
+        <div class="pt-scroll">
+          <table class="ptlist" id="ptTable">
+            <thead><tr><th style="width:34px">序号</th><th>X / mm</th><th>Y / mm</th><th style="width:30px">删</th></tr></thead>
+            <tbody id="ptBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="group">
+        <div class="group-title">分析结果</div>
+        <table class="rtable">
+          <tr><td>路径总长</td><td id="res_len">—</td></tr>
+          <tr><td>前轮最大转角</td><td id="res_dmax">—</td></tr>
+          <tr><td>最小转弯半径 <span class="dim" style="font-size:10px">插值·平滑</span></td><td id="res_fr">—</td></tr>
+          <tr><td>最小转弯半径</td><td id="res_turn">—</td></tr>
+          <tr><td>打卡点最大偏差 <a class="q" title="路线必须经过每个打卡点的有效范围(15~30mm); 默认容限 30mm, 可通过参数 devtol 调整; 超限时红色 ⚠">ⓘ</a></td><td id="res_dev">—</td></tr>
+          <tr><td>凸轮总转角</td><td id="res_revs">—</td></tr>
+          <tr><td>传动比可行区间</td><td id="res_ibnd">—</td></tr>
+          <tr><td>推程范围 h</td><td id="res_h">—</td></tr>
+          <tr><td>最大压力角 α<sub>max</sub> <a class="q" title="安全约束: αmax &lt; 30° (深链参数 palim 可调整); 超限时减小传动比 i / 转向偏距 e, 或增大基圆直径">ⓘ</a></td><td id="res_pa">—</td></tr>
+          <tr><td>实际廓线 ρ 范围</td><td id="res_rho">—</td></tr>
+        </table>
+      </div>
+    </aside>
+
+    <!-- ---------- 中央: 路径与轨迹 ---------- -->
+    <section id="center">
+      <canvas id="cvPath"></canvas>
+      <div class="dock-tab center-tab">运动路径与轨迹仿真 <span class="tab-sub">(XY 坐标系 / mm)</span></div>
+      <div class="hud" id="hudScale"></div>
+    </section>
+
+    <!-- ---------- 右侧: 曲线 + 凸轮 ---------- -->
+    <section id="right">
+      <div class="dock" id="dockAngle">
+        <div class="dock-tab">前轮转角曲线 <span class="tab-sub">δ — s</span></div>
+        <div class="dock-body"><canvas id="cvAngle"></canvas></div>
+      </div>
+      <div class="dock grow" id="dockCam">
+        <div class="dock-tab">凸轮轮廓设计 <span class="tab-sub">基圆 / 工作廓线</span></div>
+        <div class="dock-body">
+          <canvas id="cvCam"></canvas>
+          <div class="cam-info" id="camInfo">—</div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ===================== 状态栏 ===================== -->
+  <footer id="statusbar">
+    <span class="stseg" id="stMsg">就绪</span>
+    <span class="stseg mono" id="stCoord">X = —, Y = —</span>
+    <span class="stseg" id="stLen">路径 —</span>
+    <span class="stseg" id="stCam">凸轮 —</span>
+    <span class="stflex"></span>
+    <span class="stseg dim" id="stHint">F5 计算 · 双击面板折叠</span>
+  </footer>
+</div>
+
+<!-- 关于对话框 -->
+<div id="modalMask" class="hidden">
+  <div id="aboutDlg">
+    <div class="dlg-title">关于本软件</div>
+    <div class="dlg-body">
+      <b>小车凸轮设计与运动分析软件 V1.4</b><br>
+      面向无碳重力驱动小车的凸轮转向机构 CAD/CAE 分析:<br>
+      由打卡点坐标与小车参数, 综合直动平推从动盘形凸轮廓线,<br>
+      并输出前轮 / 读卡器 / 主动轮 / 从动轮运动轨迹。<br><br>
+      <span class="dim">模型: 插值·重采样·平滑路径 (规则插值 + 自适应高斯平滑) + 自行车转向 ODE + 盘形凸轮廓线综合。</span>
+    </div>
+    <div class="dlg-foot"><button class="sbtn" id="btnAboutOk">确定</button></div>
+  </div>
+</div>
+
+<input type="file" id="fileOpen" accept=".json,application/json" style="display:none">
+<input type="file" id="fileCsv" accept=".csv,.txt,text/csv" style="display:none">
+<div id="errbox" class="hidden"></div>
+
+<script src="js/engine.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

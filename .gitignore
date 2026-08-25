@@ -1,0 +1,14 @@
+# 编辑器/系统临时文件
+.~lock.*#
+*.swp
+*~
+
+# FreeCAD 自动备份
+*.FCBak
+
+# 会话运行时数据 (DeepSeek Harness 内部目录)
+.dsh-vision-router/
+
+# Python
+__pycache__/
+*.pyc
