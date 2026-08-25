@@ -5,6 +5,69 @@
   'use strict';
   var E = window.CamEngine;
 
+  /* 最初版引擎只输出原始字段; 以下常量与辅助函数在界面层派生显示量
+   * (凸轮总转角约束 300°~360°, 压力角安全限 30°) */
+  var CAM_MIN_DEG = 300, CAM_MAX_DEG = 360, CAM_PA_MAX_DEG = 30;
+
+  function camAngleDeg(R) { return R.stats.camRevs * 360; }
+  function ibndOf(R) {                       // 传动比界限 (凸轮 300°~360° 约束)
+    var S = R.stats.length, D = Math.max(1, Number(params.D) || 100);
+    var iLo = S / (Math.PI * D);             // θ=360° 单圈
+    return { iLo: iLo, iHi: iLo * 360 / 300 };
+  }
+  function clampNum(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+  function pathMinTurn(path) {               // 样条路径最小转弯半径 1/max|κ|
+    var n = path.n, closed = path.closed, kMax = 0, i;
+    var h = closed && n > 1 ? path.s[1] - path.s[0] : 0;
+    for (i = 0; i < n; i++) {
+      var ia = closed ? (i - 1 + n) % n : Math.max(0, i - 1);
+      var ib = closed ? (i + 1) % n : Math.min(n - 1, i + 1);
+      var ds;
+      if (closed) {
+        var di = Math.abs(ib - ia), dn = Math.abs(di - n);
+        ds = (di < dn ? di : dn) * h;
+      } else {
+        ds = path.s[ib] - path.s[ia];
+      }
+      if (!(ds > 1e-9)) continue;
+      var kk = Math.abs(E.wrapPi(path.psi[ib] - path.psi[ia])) / ds;
+      if (kk > kMax) kMax = kk;
+    }
+    return kMax > 1e-9 ? 1 / kMax : Infinity;
+  }
+  function trajMinTurn(tx) {                 // 单条轨迹最小转弯半径
+    var n = tx.length, rhoMin = Infinity, i;
+    for (i = 2; i < n; i++) {
+      var v1x = tx[i - 1].x - tx[i - 2].x, v1y = tx[i - 1].y - tx[i - 2].y;
+      var v2x = tx[i].x - tx[i - 1].x, v2y = tx[i].y - tx[i - 1].y;
+      var l1 = Math.hypot(v1x, v1y), l2 = Math.hypot(v2x, v2y);
+      if (l1 < 1e-9 || l2 < 1e-9) continue;
+      var ang = Math.atan2(v2y, v2x) - Math.atan2(v1y, v1x);
+      while (ang > Math.PI) ang -= 2 * Math.PI;
+      while (ang < -Math.PI) ang += 2 * Math.PI;
+      var kk = Math.abs(ang) / l1;
+      if (kk > 1e-6 && rhoMin > 1 / kk) rhoMin = 1 / kk;
+    }
+    return rhoMin;
+  }
+  function maxDevToCk(tx, ck) {              // 打卡点到前轮轨迹最大最近距离
+    var maxDev = 0;
+    ck.forEach(function (p) {
+      var best = Infinity;
+      for (var i = 0; i + 1 < tx.length; i++) {
+        var ax = tx[i].x, ay = tx[i].y;
+        var dx = tx[i + 1].x - ax, dy = tx[i + 1].y - ay;
+        var l2 = dx * dx + dy * dy;
+        if (l2 < 1e-12) continue;
+        var f = clampNum(((p.x - ax) * dx + (p.y - ay) * dy) / l2, 0, 1);
+        var d = Math.hypot(p.x - (ax + dx * f), p.y - (ay + dy * f));
+        if (d < best) best = d;
+      }
+      if (best > maxDev) maxDev = best;
+    });
+    return maxDev;
+  }
+
   /* ---------------- 全局错误可见化 ---------------- */
   window.addEventListener('error', function (ev) {
     var box = document.getElementById('errbox');
@@ -28,8 +91,9 @@
 
   /* ---------------- 默认数据 ---------------- */
   var DEFAULT_PARAMS = {
-    bd_l: 360, bd_w: 280, cartype: 'flat',
+    bd_l: 360, bd_w: 280,
     D: 130, i: 38, e: 22, B: 16, db: 160, rr: 3,
+    dir_x: 1, dir_y: 0,                          // 发车方向 (β₀=atan2(dir_y,dir_x))
     dw_x: -105, dw_y: -72.05,
     dn_x: -105, dn_y: 110.8,
     rd_x: 0, rd_y: 20
@@ -241,8 +305,8 @@
     var f0 = R.traj.front[0];
     drawCarPose(0, true, X, Y, sc, ctx);
 
-    /* 发车方向箭头: 算法自动确定 = 路径起点切线 ψ₀ */
-    var dirA = R.path.psi[0];
+    /* 发车方向箭头: 由小车参数区 dir_x/dir_y 给定, β₀ 即其方向 */
+    var dirA = R.beta[0];
     ctx.strokeStyle = '#2e7d32'; ctx.fillStyle = '#2e7d32'; ctx.lineWidth = 1.6; ctx.setLineDash([]);
     ctx.beginPath();
     ctx.moveTo(X(f0.x), Y(f0.y));
@@ -539,7 +603,7 @@
     /* 动画同步: 凸轮扫过 θ = p × θ_total, 与小车轨迹进度一致 (θ=2s/(D·i))
      * 已扫过部分画实线工作廓线, 未扫过部分画淡灰引导线 */
     var M = cam.profX.length;
-    var kEnd = Math.max(1, Math.round(R.stats.camAngleDeg / 360 * M) % M || M);
+    var kEnd = Math.max(1, Math.round(camAngleDeg(R) / 360 * M) % M || M);
     var vis = anim ? Math.max(1, Math.round(anim.p * kEnd)) : M;
     var visited = anim ? vis : M;
     function strokeProf(limit, style, width, fill) {
@@ -588,47 +652,32 @@
     ctx.beginPath(); ctx.moveTo(ccx, ccy); ctx.lineTo(PX(cam.profX[kT]), PY(cam.profY[kT])); ctx.stroke();
     setDash(ctx, []);
 
-    var flatTxt = R.cam.isRoller
-      ? '滚子型: 工作廓线 = 理论廓线内偏置 R' + fmt(params.rr, 1) + ' mm' +
-        (R.stats.selfInt > 0
-          ? '<br><b style="color:#c0392b">⚠ 廓线自交 ' + R.stats.selfInt + ' 处 (理论最小曲率 Rc=' +
-            fmt(R.stats.rhoCurvMin, 1) + 'mm &lt; 滚子 ' + fmt(params.rr, 1) +
-            'mm): 请减小滚子半径或增大基圆直径</b>'
-          : '')
-      : '平推型: 工作廓线 = ρ = rb+h (基圆=直行对应半径; 凸出→右转, 凹入→左转, e&gt;0)';
-    /* 传动比可行界限: 凸轮总转角约束 300°~360° */
-    var inBnd2 = R.iEff >= R.iLo - 1e-6 && R.iEff <= R.iHi + 1e-6;
+    var flatTxt = '平推型: 工作廓线 = ρ = rb+h (基圆=直行对应半径; 凸出→右转, 凹入→左转, e&gt;0)';
+    /* 凸轮总转角约束窗口 300°~360° (界面层派生) */
+    var camAng = camAngleDeg(R);
+    var ib = ibndOf(R);
+    var inBnd2 = R.iEff >= ib.iLo - 1e-6 && R.iEff <= ib.iHi + 1e-6;
     var bndTxt = inBnd2
       ? '<span style="color:#2e7d32">✓ 在界限内</span>'
-      : (R.iEff < R.iLo
-          ? '<b style="color:#c0392b">⚠ 偏小: 总转角 &gt;360°, 需 i ≥ ' + fmt(R.iLo, 2) + '</b>'
-          : '<span style="color:#c0392b">⚠ 偏大: 总转角 &lt;300°, 可减至 ≤ ' + fmt(R.iHi, 2) + '</span>');
+      : (R.iEff < ib.iLo
+          ? '<b style="color:#c0392b">⚠ 偏小: 总转角 &gt;360°, 需 i ≥ ' + fmt(ib.iLo, 2) + '</b>'
+          : '<span style="color:#c0392b">⚠ 偏大: 总转角 &lt;300°, 可减至 ≤ ' + fmt(ib.iHi, 2) + '</span>');
+    var paOk = R.stats.paMax <= CAM_PA_MAX_DEG + 1e-9;
     var camInfoHtml =
       '基圆 Ø' + fmt(params.db, 0) + ' mm · 厚度 B' + fmt(params.B, 0) + ' mm<br>' +
       '推程 h ' + fmt(R.stats.hMin) + ' ~ +' + fmt(R.stats.hMax) + ' mm · 最大压力角 <b>' +
       fmt(R.stats.paMax) + '°</b>' +
-      (R.stats.paOk
-        ? ' <span style="color:#2e7d32">✓ 安全&lt;' + fmt(R.stats.paLim, 0) + '°</span>'
-        : ' <b style="color:#c0392b">⚠ 超安全限 ' + fmt(R.stats.paLim, 0) + '°</b>') +
-      '<br>凸轮总转角 <b>' + fmt(R.stats.camAngleDeg, 0) +
-      '</b>° (约束 ' + E.CAM_MIN_DEG + '~' + E.CAM_MAX_DEG + '°)' +
+      (paOk
+        ? ' <span style="color:#2e7d32">✓ 安全&lt;' + CAM_PA_MAX_DEG + '°</span>'
+        : ' <b style="color:#c0392b">⚠ 超安全限 ' + CAM_PA_MAX_DEG + '°</b>') +
+      '<br>凸轮总转角 <b>' + fmt(camAng, 0) + '</b>° (约束 ' + CAM_MIN_DEG + '~' + CAM_MAX_DEG + '°)' +
       (inBnd2 ? '' : ' <b style="color:#c0392b">⚠ 超出约束</b>') +
       '<br>传动比 i = <b>' + fmt(R.iEff, 2) + '</b>' +
-      ' · 可行区间 [' + fmt(R.iLo, 2) + ', ' + fmt(R.iHi, 2) + '] ' + bndTxt +
-      '<br>平滑路径: 最小转弯半径 R' + (isFinite(R.stats.designR) ? fmt(R.stats.designR, 0) : '—') + ' mm' +
-      ' · 打卡偏差 ' + fmt(R.path.maxDev, 1) + ' / ' + fmt(R.stats.devTol, 0) + ' mm 容限' +
-      (R.path.maxDev <= R.stats.devTol + 1e-9
-        ? ' <span style="color:#2e7d32">✓</span>'
-        : ' <b style="color:#c0392b">⚠ 超容限</b>') +
-      (!R.path.curvOk ? ' <b style="color:#c0392b">⚠ 打卡偏离超容限</b>' : '');
-    if (!R.stats.paOk) {
-      camInfoHtml += '<br><b style="color:#c0392b">⚠ 压力角调整建议: ' +
-        (R.stats.iReduceTo != null
-          ? '减小传动比 i 至 ≤ ' + fmt(R.stats.iReduceTo, 2)
-          : '转向偏距 e 减至 ≤ ' + fmt(R.stats.eReduceTo, 1) + ' mm, 或增大基圆直径') +
-        '</b>';
-    }
-    camInfoHtml += '<br>' + flatTxt;
+      (R.iSnapped ? ' <span style="color:#2e7d32">✓ 已整圈修正</span>' : '') +
+      ' · 界限 [' + fmt(ib.iLo, 2) + ', ' + fmt(ib.iHi, 2) + '] ' + bndTxt +
+      '<br>样条路径: 最小转弯半径 R' + (isFinite(pathMinTurn(R.path)) ? fmt(pathMinTurn(R.path), 0) : '—') + ' mm' +
+      ' · 样条过点, 最大偏差 ' + fmt(maxDevToCk(R.traj.front, points), 2) + ' mm' +
+      '<br>' + flatTxt;
     $('camInfo').innerHTML = camInfoHtml;
   }
 
@@ -636,39 +685,45 @@
   function updateResultUI() {
     if (!R) return;
     var st = R.stats;
+    var camAng = camAngleDeg(R);
+    var ib = ibndOf(R);
+    var paOk = st.paMax <= CAM_PA_MAX_DEG + 1e-9;
+    var pathR = pathMinTurn(R.path);
     $('res_len').textContent = fmt(st.length, 0) + ' mm';
     $('res_dmax').textContent = fmt(st.deltaMaxDeg) + ' °';
     /* 凸轮总转角: 约束窗口 [300°, 360°] */
     var revEl = $('res_revs');
-    var outHi = st.camAngleDeg > E.CAM_MAX_DEG + 0.5,
-        outLo = st.camAngleDeg < E.CAM_MIN_DEG - 0.5;
-    revEl.innerHTML = fmt(st.camAngleDeg, 0) + ' ° <span class="dim" style="color:#98a0a8;font-size:10px">(' +
-      E.CAM_MIN_DEG + '~' + E.CAM_MAX_DEG + '°)</span>' +
+    var outHi = camAng > CAM_MAX_DEG + 0.5,
+        outLo = camAng < CAM_MIN_DEG - 0.5;
+    revEl.innerHTML = fmt(camAng, 0) + ' ° <span class="dim" style="color:#98a0a8;font-size:10px">(' +
+      CAM_MIN_DEG + '~' + CAM_MAX_DEG + '°)</span>' +
       (outHi ? ' <span style="color:#c0392b" title="超过一圈, 需增大 i 或 D">⚠</span>'
              : (outLo ? ' <span style="color:#c0392b" title="低于 300°, 廓线利用率不足, 可减小 i 或 D">⚠</span>' : ''));
-    /* 传动比可行界限: i ∈ [S/(πD), S/(πD)·360/300] (凸轮 300°~360°) */
-    var inBnd = R.iEff >= R.iLo - 1e-6 && R.iEff <= R.iHi + 1e-6;
-    $('res_ibnd').innerHTML = fmt(R.iLo, 2) + ' ~ ' + fmt(R.iHi, 2) +
-      ' <span class="dim" style="color:#98a0a8;font-size:10px">(当前 i=' + fmt(R.iEff, 2) + ')</span>' +
+    /* 有效传动比: 整圈对齐后 i_eff, 附 300°~360° 界限状态 */
+    var inBnd = R.iEff >= ib.iLo - 1e-6 && R.iEff <= ib.iHi + 1e-6;
+    $('res_ibnd').innerHTML = fmt(R.iEff, 2) +
+      (R.iSnapped
+        ? ' <span class="dim" style="color:#2e7d32;font-size:10px">(整圈修正)</span>'
+        : ' <span class="dim" style="color:#98a0a8;font-size:10px">(输入值)</span>') +
       (inBnd
         ? ' <span style="color:#2e7d32">✓</span>'
         : ' <span style="color:#c0392b" title="' +
-          (R.iEff < R.iLo ? 'i 偏小: 凸轮总转角将超过 360°' : 'i 偏大: 凸轮总转角不足 300°') +
+          (R.iEff < ib.iLo ? 'i 偏小: 凸轮总转角将超过 360°' : 'i 偏大: 凸轮总转角不足 300°') +
           '">⚠</span>');
     $('res_h').textContent = fmt(st.hMin) + ' ~ +' + fmt(st.hMax) + ' mm';
-    /* 最大压力角: 安全约束 αmax ≤ paLim (默认30°, 参数 palim 可覆盖) */
+    /* 最大压力角: 安全约束 αmax < 30° */
     var paEl = $('res_pa');
     if (paEl) {
-      paEl.innerHTML = fmt(st.paMax) + ' ° <span class="dim" style="color:#98a0a8;font-size:10px">(安全<' +
-        fmt(st.paLim, 0) + '°)</span>' +
-        (st.paOk ? '' : ' <span style="color:#c0392b" title="超过安全压力角: 请按状态栏建议减小 i / e 或增大基圆直径">⚠</span>');
+      paEl.innerHTML = fmt(st.paMax) + ' ° <span class="dim" style="color:#98a0a8;font-size:10px">(安全&lt;' +
+        CAM_PA_MAX_DEG + '°)</span>' +
+        (paOk ? '' : ' <span style="color:#c0392b" title="超过安全压力角: 请减小 i / e 或增大基圆直径">⚠</span>');
     }
     $('res_rho').textContent = 'Ø' + fmt(st.rhoMin * 2) + ' ~ Ø' + fmt(st.rhoMax * 2) + ' mm';
-    /* 插值·重采样·平滑: 最小转弯半径 (1/最大离散曲率) */
+    /* 样条路径: 最小转弯半径 (1/最大离散曲率) */
     var frEl = $('res_fr');
     if (frEl) {
-      frEl.textContent = isFinite(st.designR)
-        ? 'R ' + fmt(st.designR, 0) + ' mm · 插值+平滑'
+      frEl.textContent = isFinite(pathR)
+        ? 'R ' + fmt(pathR, 0) + ' mm · 样条插值'
         : '— (全直线)';
     }
     /* 轨迹平滑性: 四测点轨迹最小转弯半径 */
@@ -678,24 +733,28 @@
       Math.abs(params.rd_x || 0), Math.abs(params.rd_y || 0)));
     var turnEl = $('res_turn');
     if (turnEl) {
-      var risky = st.minTurn < thr;
-      turnEl.innerHTML = fmt(st.minTurn, 0) + ' mm' +
+      var minTurn = Infinity;
+      ['front', 'reader', 'drive', 'driven'].forEach(function (k) {
+        var r = trajMinTurn(R.traj[k]);
+        if (r < minTurn) minTurn = r;
+      });
+      var risky = minTurn < thr;
+      turnEl.innerHTML = fmt(minTurn, 0) + ' mm' +
         (risky ? ' <span style="color:#c0392b" title="弯道半径小于刚体偏移量, 内侧轮轨迹将出现尖角">⚠</span>' : '');
     }
-    /* 圆角直弧: 打卡点最大偏差 vs 有效范围容限 (首要约束) */
+    /* 样条过点: 打卡点到前轮轨迹的最大偏差 (样条插值应≈0) */
     var devEl = $('res_dev');
     if (devEl) {
-      var devOk = R.path.maxDev <= R.stats.devTol + 1e-9;
-      devEl.innerHTML = fmt(R.path.maxDev, 1) + ' / ' + fmt(R.stats.devTol, 0) + ' mm' +
-        '<span class="dim" style="color:#98a0a8;font-size:10px"> (容限)</span>' +
-        (devOk
-          ? ' <span style="color:#2e7d32">✓ 经过打卡点</span>'
-          : ' <span style="color:#c0392b" title="偏离超过打卡点有效范围; 存在过陡折返, 或可调 devtol 参数">⚠ 超容限</span>');
+      var dev = maxDevToCk(R.traj.front, points);
+      devEl.innerHTML = fmt(dev, 2) + ' mm' +
+        '<span class="dim" style="color:#98a0a8;font-size:10px"> (样条过点)</span>' +
+        (dev <= 2 ? ' <span style="color:#2e7d32">✓</span>'
+                  : ' <span style="color:#c0392b" title="偏离较大, 路径未经过全部打卡点">⚠ 偏离</span>');
     }
     $('stLen').textContent = '路径 ' + fmt(st.length, 0) + ' mm · ' + (points.length) + ' 个打卡点' +
-      (st.minTurn < thr ? ' · Rmin ' + fmt(st.minTurn, 0) + 'mm ⚠过急' : '') +
-      (!R.path.curvOk ? ' · ⚠打卡偏离超容限' : '');
-    $('stCam').textContent = '凸轮总转角 ' + fmt(st.camAngleDeg, 0) + '° · αmax ' + fmt(st.paMax, 1) + '°';
+      (minTurn < thr ? ' · Rmin ' + fmt(minTurn, 0) + 'mm ⚠过急' : '') +
+      (R.iSnapped ? ' · i 已整圈修正' : '');
+    $('stCam').textContent = '凸轮总转角 ' + fmt(camAng, 0) + '° · αmax ' + fmt(st.paMax, 1) + '°';
   }
 
   /* ============================ 运动轨迹预览 ============================ */
@@ -738,26 +797,20 @@
     if (Math.abs(Number(params.dw_x || 0) - Number(params.dn_x || 0)) > 1) {
       warn += ' ⚠ 主动轮/从动轮 x 坐标应相同 (两轮连线垂直于直走方向); ';
     }
-    if (R.stats.camAngleDeg > E.CAM_MAX_DEG + 0.5) {
-      warn += ' ⚠ 凸轮总转角 ' + fmt(R.stats.camAngleDeg, 0) + '° > 360°: 需 i ≥ ' +
-        fmt(R.iLo, 2) + ' (或增大主动轮直径 D); ';
-    } else if (R.stats.camAngleDeg < E.CAM_MIN_DEG - 0.5) {
-      warn += ' ℹ 凸轮总转角 ' + fmt(R.stats.camAngleDeg, 0) + '° < 300°: 可减小 i 至 ≤ ' +
-        fmt(R.iHi, 2) + ' 提高凸轮廓线利用率; ';
+    var camAng = camAngleDeg(R), ib = ibndOf(R);
+    if (camAng > CAM_MAX_DEG + 0.5) {
+      warn += ' ⚠ 凸轮总转角 ' + fmt(camAng, 0) + '° > 360°: 需 i ≥ ' +
+        fmt(ib.iLo, 2) + ' (或增大主动轮直径 D); ';
+    } else if (camAng < CAM_MIN_DEG - 0.5) {
+      warn += ' ℹ 凸轮总转角 ' + fmt(camAng, 0) + '° < 300°: 可减小 i 至 ≤ ' +
+        fmt(ib.iHi, 2) + ' 提高凸轮廓线利用率; ';
     }
-    if (!R.path.curvOk) {
-      warn += ' ⚠ 打卡点偏离超过有效范围容限; ';
-    }
-    if (!R.stats.paOk) {
-      var paSugg = (R.stats.iReduceTo != null)
-        ? '建议传动比 i 减至 ≤ ' + fmt(R.stats.iReduceTo, 2)
-        : '仅靠减小 i 不可行: 建议转向偏距 e ≤ ' + fmt(R.stats.eReduceTo, 1) +
-          ' mm 或增大基圆直径 d_b';
+    if (R.stats.paMax > CAM_PA_MAX_DEG) {
       warn += ' ⚠ 最大压力角 ' + fmt(R.stats.paMax, 1) + '° > 安全限 ' +
-        fmt(R.stats.paLim, 0) + '°: ' + paSugg + '; ';
+        CAM_PA_MAX_DEG + '°: 建议减小 i / e 或增大基圆直径; ';
     }
     $('stMsg').textContent = (msg || ('计算完成 · ' + R.stats.segs + ' 个采样段' +
-      ' · i = ' + fmt(R.iEff, 2))) + warn;
+      ' · i = ' + fmt(R.iEff, 2) + (R.iSnapped ? ' (整圈修正)' : ''))) + warn;
   }
   var scheduleCalc = debounce(function () { computeAll(); }, 180);
 
@@ -820,7 +873,7 @@
   function saveProject() {
     var data = JSON.stringify({ app: 'cam-car-studio', version: 1, params: params, points: points }, null, 2);
     download(new Blob([data], { type: 'application/json' }), 'cam_project.json');
-    $('apptitle').textContent = '小车凸轮设计与运动分析软件 V1.4 — [默认项目]';
+    $('apptitle').textContent = '小车凸轮设计与运动分析软件 V1.0 — [默认项目]';
     $('stMsg').textContent = '项目已保存 (JSON)';
   }
   function openProject(file) {

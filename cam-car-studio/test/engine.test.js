@@ -1,10 +1,12 @@
-/* 数值烟囱测试: node test/engine.test.js */
+/* 数值烟囱测试 (最初版算法: 样条插值 + 固定步长重采样 + 阿克曼转向):
+ *    node test/engine.test.js */
 'use strict';
 const E = require('../js/engine.js');
 
 const prm = {
   bd_l: 360, bd_w: 280, cartype: 'flat',
   D: 130, i: 38, e: 22, B: 16, db: 160, rr: 3,
+  dir_x: 1, dir_y: 0,
   dw_x: -105, dw_y: -72.05, dn_x: -105, dn_y: 110.8, rd_x: 0, rd_y: 20
 };
 const pts = [
@@ -24,127 +26,161 @@ function assert(c, msg) {
   if (!c) { fail++; console.error('  FAIL:', msg); } else console.log('  ok :', msg);
 }
 
-console.log('== 场景1: 默认体育场闭合回路 (插值·重采样·平滑) ==');
+console.log('== 场景0: 导出面 ==');
+['TAU', 'DEG', 'wrapPi', 'smoothPolyline', 'splineSample', 'buildPath',
+ 'steeringAngles', 'tracePoint', 'buildCam', 'analyze'].forEach(k => {
+  assert(typeof E[k] === 'function' || typeof E[k] === 'number', '导出 ' + k);
+});
+
+console.log('== 场景1: 默认体育场闭合回路 (样条插值 + 固定步长重采样 + 阿克曼) ==');
 const R = E.analyze(prm, pts);
 const st = R.stats;
-console.log('   stats =', JSON.stringify(st, (k, v) => typeof v === 'number' ? +v.toFixed(3) : v));
+console.log('   stats =', JSON.stringify(st, (k1, v) => typeof v === 'number' ? +v.toFixed(3) : v));
 assert(R.path.closed === true, '闭环识别: 末点回到发车点, 小车走完整圈');
 assert(R.path.pts[R.path.n - 1].x === R.path.pts[0].x && R.path.pts[R.path.n - 1].y === R.path.pts[0].y,
   '路径末点闭合到首点 (发车点)');
 assert(isFinite(st.length) && st.length > 3000 && st.length < 20000,
-  '路径总长合理 (' + st.length.toFixed(0) + 'mm, 闭环周长 ≈13800)');
+  '路径总长合理 (' + st.length.toFixed(0) + 'mm, 闭环周长 ≈13900)');
+// 固定步长重采样: s 严格等间距 (~2mm)
+const ds0 = R.path.s[1] - R.path.s[0], ds1 = R.path.s[2] - R.path.s[1];
+assert(Math.abs(ds0 - ds1) < 1e-9 && ds0 > 1.5 && ds0 < 2.5,
+  '固定步长重采样 (步长 ' + ds0.toFixed(3) + 'mm, 等间距)');
 assert(R.delta.every(d => isFinite(d)), '前轮转角序列全部有限');
-assert(st.deltaMaxDeg > 3 && st.deltaMaxDeg < 45, '最大转角在合理范围 (' + st.deltaMaxDeg.toFixed(2) + '°)');
-// 首要约束: 经过打卡点有效范围 (自适应平滑的偏差预算 = devtol)
-assert(E.CAM_DEV_TOL_MM === 30 && st.devTol === 30, '打卡容限默认 30mm');
-assert(st.pathMaxDev <= st.devTol + 1e-9 && R.path.curvOk === true,
-  '最大偏差 ' + st.pathMaxDev.toFixed(2) + 'mm ≤ 容限 30mm');
-// 弯道够大: 平滑后最小转弯半径接近弯道理想半径 1200
-assert(st.designR > 800, '最小转弯半径 ≥ 800mm (' + st.designR.toFixed(0) + 'mm; 理想 1200)');
-assert(st.loops === 0, '无绕行大弯 (插值方案无 270° 绕行概念)');
-// 压力角
-assert(E.CAM_PA_MAX_DEG === 30 && st.paLim === 30 && st.paOk === true && st.paMax < 30,
-  '最大压力角安全 (' + st.paMax.toFixed(1) + '° < 30°)');
-// 传动比界限
-const S = st.length, Dd = prm.D;
-const thetaDeg = 2 * S / (Dd * prm.i) * 180 / Math.PI;
-assert(Math.abs(st.camAngleDeg - thetaDeg) < 1e-6, '实际总转角 = 2S/(D·i) (' + st.camAngleDeg.toFixed(1) + '°)');
-assert(Math.abs(R.iLo - S / (Math.PI * Dd)) < 1e-9, 'iLo = S/(πD) = ' + R.iLo.toFixed(2));
-assert(Math.abs(R.iHi - R.iLo * 360 / 300) < 1e-9, 'iHi = iLo·360/300 = ' + R.iHi.toFixed(2));
-assert(Math.abs(E.analyze(Object.assign({}, prm, { i: R.iLo }), pts).stats.camAngleDeg - 360) < 1e-6,
-  'i=iLo → θ=360°');
-assert(Math.abs(E.analyze(Object.assign({}, prm, { i: R.iHi }), pts).stats.camAngleDeg - 300) < 1e-6,
-  'i=iHi → θ=300°');
-assert(st.hMax > 1 && isFinite(st.hMin) && st.hMin <= 0, '推程 h 有效且含凹入段 (' + st.hMin.toFixed(2) + '~' + st.hMax.toFixed(2) + ')');
-var hw1 = R.cam.hWrap, jump = 0;
-for (var hb = 0; hb < hw1.length; hb++) jump = Math.max(jump, Math.abs(hw1[(hb+1)%hw1.length] - hw1[hb]));
-assert(jump < 0.5, '廓线光顺 (' + jump.toFixed(2) + 'mm)');
+assert(st.deltaMaxDeg > 1 && st.deltaMaxDeg < 89,
+  '最大转角在合理范围 (' + st.deltaMaxDeg.toFixed(2) + '°, δ=arctan(L·κ))');
+// 阿克曼几何: 直线段 δ≈0 (曲率≈0)
+let straightD = 0, cnt = 0;
+for (let i = 0; i < R.delta.length; i++) {
+  if (R.path.s[i] > 300 && R.path.s[i] < 2300) { straightD += Math.abs(R.delta[i]); cnt++; }
+}
+assert(straightD / cnt < 0.15 * Math.PI / 180,
+  '底部直线段转角≈0 (' + (straightD / cnt * E.DEG).toFixed(2) + '°)');
+// 整圈对齐: 默认 i=38, 总回转圈数 ≥0.5 → iSnapped, 凸轮恰转整数圈
+assert(R.iSnapped === true, '整圈对齐触发 (revsRaw≈' + (st.length / (Math.PI * prm.D * prm.i)).toFixed(3) + ' ≥ 0.5)');
+assert(Math.abs(st.camRevs - Math.round(st.camRevs)) < 1e-6,
+  '凸轮恰回转整数圈 (' + st.camRevs.toFixed(4) + ' 圈)');
+assert(Math.abs(R.iEff - st.length / (Math.PI * prm.D * Math.round(st.camRevs))) < 1e-6,
+  'i_eff = S/(π·D·k) = ' + R.iEff.toFixed(2));
+assert(st.hMax > 1 && isFinite(st.hMin) && st.hMin <= 0,
+  '推程 h 有效且含凹入段 (' + st.hMin.toFixed(2) + '~' + st.hMax.toFixed(2) + ')');
+assert(st.paMax > 0 && isFinite(st.paMax), '压力角有限 (' + st.paMax.toFixed(1) + '°)');
+const hw1 = R.cam.hWrap; let jump = 0;
+for (let hb = 0; hb < hw1.length; hb++) jump = Math.max(jump, Math.abs(hw1[(hb + 1) % hw1.length] - hw1[hb]));
+assert(jump < 2, '廓线光顺 (' + jump.toFixed(2) + 'mm)');
 const n = R.traj.front.length;
 ['front', 'reader', 'drive', 'driven'].forEach(k => {
   const t = R.traj[k];
   assert(t.length === n && t.every(p => isFinite(p.x) && isFinite(p.y)), '轨迹 ' + k + ' 有限且等长');
 });
-assert(isFinite(st.minTurn) && st.minTurn > 300, '四轨迹最小转弯半径 (' + st.minTurn.toFixed(0) + 'mm)');
-let mono = true;
-for (let i = 1; i < n - 1; i++) if (!(R.path.s[i] > R.path.s[i - 1])) mono = false;
-assert(mono, '弧长表单调');
-let maxPsiJump = 0;
-for (let i = 1; i < n; i++) {
-  let dj = Math.abs(R.path.psi[i] - R.path.psi[i - 1]);
-  if (dj > Math.PI) dj = 2 * Math.PI - dj;
-  maxPsiJump = Math.max(maxPsiJump, dj);
+assert(R.checkpoints.length === pts.length - 1, '输出打卡点 = 输入除去发车点 (' + R.checkpoints.length + ' 个)');
+// 样条过点: 打卡点到前轮轨迹最近距离 ≈0
+let maxDev = 0;
+pts.forEach(p => {
+  let best = Infinity;
+  for (let i = 0; i + 1 < R.traj.front.length; i++) {
+    const ax = R.traj.front[i], bx = R.traj.front[i + 1];
+    const dx = bx.x - ax.x, dy = bx.y - ax.y, l2 = dx * dx + dy * dy;
+    if (l2 < 1e-12) continue;
+    const f = Math.max(0, Math.min(1, ((p.x - ax.x) * dx + (p.y - ax.y) * dy) / l2));
+    const d = Math.hypot(p.x - (ax.x + dx * f), p.y - (ax.y + dy * f));
+    if (d < best) best = d;
+  }
+  if (best > maxDev) maxDev = best;
+});
+assert(maxDev < 1, '样条通过全部打卡点 (最大偏差 ' + maxDev.toFixed(3) + 'mm ≈ 0)');
+// β₀ = 发车方向 (默认 (1,0) = +X)
+assert(Math.abs(E.wrapPi(R.beta[0] - 0)) < 1e-6, 'β₀ = 发车方向 (0°)');
+assert(Math.abs(E.wrapPi(R.beta[R.path.n - 1] - R.beta[0])) < 0.02 &&
+       Math.abs(E.wrapPi(R.path.psi[R.path.n - 1] - R.path.psi[0])) < 0.02,
+  '闭环接缝连续 (β/ψ 尾接首, 差 < 0.02rad)');
+
+console.log('== 场景2: 纯圆弧解析算例 (阿克曼 δ = arctan(L·κ) 验证) ==');
+// 圆 R=1200, 每 15° 一节点, 闭环; 发车方向沿 +Y (圆起点切向)
+const RC = 1200, cpts = [];
+for (let a = 0; a <= 360; a += 15) cpts.push({ x: RC * Math.cos(a * Math.PI / 180), y: RC * Math.sin(a * Math.PI / 180) });
+// 注意: 最初版代码 dirAng = atan2(dir_y || 0, dir_x || 1), dir_x=0 会被当作未设置回退为 1,
+// 故用 x=0.001 表达 ~+Y 方向 (该行为与原版一致)
+const prmC = Object.assign({}, prm, { dir_x: 0.001, dir_y: 1, i: 200 });   // i=200 → revs<0.5 不整圈修正
+const RC2 = E.analyze(prmC, cpts);
+const Lc = Math.abs(prmC.dw_x), dIdeal = Math.atan(Lc / RC) * E.DEG;   // ≈5.00°
+assert(RC2.iSnapped === false, 'i=200: 总圈数 < 0.5 → 不整圈修正, i_eff = 200');
+assert(RC2.iEff === 200, 'i_eff 保持输入值');
+assert(Math.abs(E.wrapPi(RC2.beta[0] - Math.atan2(prmC.dir_y, prmC.dir_x))) < 1e-6,
+  'β₀ = atan2(dir_y,dir_x) ≈ 90°');
+let dMaxC = 0;
+for (let i = 0; i < RC2.delta.length; i++) dMaxC = Math.max(dMaxC, Math.abs(RC2.delta[i] * E.DEG));
+assert(dMaxC > dIdeal * 0.7 && dMaxC < dIdeal * 2.2,
+  '圆弧上 δ≈arctan(L/R) (' + dIdeal.toFixed(2) + '°, 实测峰值 ' + dMaxC.toFixed(2) + '°)');
+// 车身航向 β = ψ − δ + 常量 (整条航向按发车方向平移了 db, 平移量逐点不变)
+const mid = Math.floor(RC2.path.n / 2);
+const d0c = E.wrapPi(RC2.path.psi[0] - RC2.beta[0] - RC2.delta[0]);
+const dMc = E.wrapPi(RC2.path.psi[mid] - RC2.beta[mid] - RC2.delta[mid]);
+assert(Math.abs(E.wrapPi(dMc - d0c)) < 1e-6,
+  'ψ − β − δ 为常量 (航向整体平移, 任意两点差不变)');
+
+console.log('== 场景3: 整圈对齐开关 (snapRevs) ==');
+assert(E.analyze(prm, pts, { snapRevs: false }).iSnapped === false,
+  'snapRevs=false → 不修正 i');
+assert(E.analyze(prm, pts).iSnapped === true, '默认 SnapRevs=true → 整圈修正');
+assert(Math.abs(E.analyze(prm, pts).iEff - E.analyze(prm, pts, { snapRevs: false }).iEff) > 1e-6,
+  '修正后的 i_eff 与输入 i 不同');
+
+console.log('== 场景4: 发车方向对齐与轨迹刚体映射 ==');
+const prmD = Object.assign({}, prm, { dir_x: 0.001, dir_y: 1 });   // ≈ +Y (避开原版 dir_x=0 回退默认)
+const R4 = E.analyze(prmD, [{ x: 0, y: 0 }, { x: 1000, y: 0 }]);
+const dAng = Math.atan2(prmD.dir_y, prmD.dir_x);
+assert(Math.abs(E.wrapPi(R4.beta[0] - dAng)) < 1e-6, 'dir=(0.001,1) → β₀≈90°');
+// 读卡器 (0,20) 在体坐标 +Y (沿两轮连线) → 世界 = R(β₀)·(0,20) = (−20·sinβ₀, 20·cosβ₀)
+const ex = -20 * Math.sin(dAng), ey = 20 * Math.cos(dAng);
+assert(Math.abs(R4.traj.reader[0].x - ex) < 1e-6 && Math.abs(R4.traj.reader[0].y - ey) < 1e-6,
+  '刚体映射: 体坐标 (0,20) 沿 β₀≈90° 映射为世界 (' + ex.toFixed(1) + ',' + ey.toFixed(1) + ')');
+
+console.log('== 场景5: L形直角路径 (开路径, 样条过点) ==');
+const Lp = E.buildPath([{ x: 0, y: 0 }, { x: 1000, y: 0 }, { x: 1000, y: 800 }], 2);
+assert(Lp.closed === false, '开路径识别');
+assert(Lp.length > 1500 && Lp.length < 2100, '路径长 ' + Lp.length.toFixed(0) + 'mm (样条略超折线)');
+assert(Lp.s.every((v, i) => i === 0 || v > Lp.s[i - 1]), '弧长单调');
+const Ls = E.steeringAngles(Lp, 105, 0);
+assert(Ls.delta.every(d => isFinite(d)), '转角有限');
+// 直角转弯方向: +X → +Y 为左转, κ>0, δ>0
+let dSum = 0;
+for (let i = 0; i < Ls.delta.length; i++) dSum += Ls.delta[i];
+assert(dSum > 0, '左转全程 δ 积分 > 0 (' + (dSum * E.DEG).toFixed(1) + '°·mm)');
+assert(Math.abs(E.wrapPi(Ls.beta[Ls.beta.length - 1] - Math.PI / 2)) < 0.2,
+  '末段航向 β → +Y (' + (Ls.beta[Ls.beta.length - 1] * E.DEG).toFixed(1) + '°)');
+
+console.log('== 场景6: 凸轮廓线综合 (平推/滚子; 最初版 analyze 恒为平推) ==');
+// 最初版分析入口: buildCam(theta,h,rb,rr) 不传从动形式 → 恒为平推型 (工作廓线=理论廓线)
+const R6 = E.analyze(Object.assign({}, prm, { i: 36, cartype: 'roller' }), pts);
+assert(R6.cam.isRoller === false, 'analyze 恒输出平推型 (最初版签名无 follower 参数, cartype 被忽略)');
+let same6 = true;
+for (let i = 0; i < R6.cam.profX.length; i++)
+  if (R6.cam.profX[i] !== R6.cam.pitchX[i] || R6.cam.profY[i] !== R6.cam.pitchY[i]) same6 = false;
+assert(same6, '平推型: 工作廓线 = 理论廓线本身');
+// buildCam 直接调用仍支持滚子型: 半圈阶跃升程 → 凹曲率紧 → 内偏置自交
+const N6 = 720, th6 = [], hh6 = [];
+for (let i = 0; i < N6; i++) { th6.push(i / N6 * Math.PI * 2); hh6.push(i < N6 / 2 ? 12 : 0); }
+const CM6 = E.buildCam(th6, hh6, 60, 16, 'roller');
+assert(CM6.isRoller === true && CM6.selfInt >= 1,
+  '滚子型: 内偏置自交检测 (' + CM6.selfInt + ' 处, Rc=' + CM6.rhoCurvMin.toFixed(1) + 'mm < 16)');
+let dr6 = 0, cnt6 = 0;
+for (let i = 0; i < CM6.pitchX.length; i += 24) {
+  const rp = Math.hypot(CM6.pitchX[i], CM6.pitchY[i]);
+  const rc = Math.hypot(CM6.profX[i], CM6.profY[i]);
+  dr6 += rp - rc; cnt6++;
 }
-assert(maxPsiJump < 0.15, '切向角连续 (最大跳变 ' + maxPsiJump.toFixed(4) + 'rad)');
+dr6 /= cnt6;
+assert(dr6 > 15, '滚子型: 工作廓线内偏置 ~滚子半径 (等差 ' + dr6.toFixed(2) + ' ≈ 16)');
 
-console.log('== 场景2: 解析算例 — L形直角 (探索点引导圆滑, 偏差预算内) ==');
-// 90° 角: 插值规则放弃中点、探索外扩点, 平滑后在偏差预算内圆滑
-const Lp = E.interpSmoothPath([{x:0,y:0},{x:1000,y:0},{x:1000,y:800}], {step:2});
-assert(Lp.closed === false, '开路径');
-assert(Lp.curvOk === true && Lp.maxDev <= 30, '打卡偏差在容限内 (' + Lp.maxDev.toFixed(1) + 'mm ≤ 30)');
-assert(Lp.rUsed > 30, '直角被圆滑 (R=' + Lp.rUsed.toFixed(0) + 'mm; 偏差预算决定上限)');
-assert(Lp.length > 1500 && Lp.length < 2200, '路径长 ' + Lp.length.toFixed(0) + 'mm (圆滑切角, 长度合理)');
-// 容限收紧到 15mm: 平滑预算同步收紧, 偏差更小 (15~30mm 有效范围可调)
-const L15 = E.interpSmoothPath([{x:0,y:0},{x:1000,y:0},{x:1000,y:800}], {step:2, tol:15});
-assert(L15.maxDev <= 15 + 1e-9 && L15.curvOk, 'devtol=15: 偏差 ≤ 15mm (' + L15.maxDev.toFixed(1) + 'mm)');
-assert(L15.rUsed > 10 && L15.rUsed < Lp.rUsed * 1.5,
-  'devtol=15 弯道更紧 (R=' + L15.rUsed.toFixed(0) + 'mm < 30 档 ' + Lp.rUsed.toFixed(0) + 'mm)');
-
-console.log('== 场景3: 正方形闭环 (四角探索点圆滑) ==');
-const Sq = E.interpSmoothPath([{x:0,y:0},{x:2000,y:0},{x:2000,y:2000},{x:0,y:2000},{x:0,y:0}], {step:2, closed:true});
-assert(Sq.closed === true, '闭环识别');
-assert(Sq.curvOk && Sq.maxDev <= 30, '打卡偏差在容限内 (' + Sq.maxDev.toFixed(1) + 'mm)');
-assert(Sq.rUsed > 30, '四角均被圆滑 (R=' + Sq.rUsed.toFixed(0) + 'mm)');
-assert(Sq.length > 6000 && Sq.length < 12000, '路径长合理 (' + Sq.length.toFixed(0) + 'mm, 周长 8000 切角圆滑)');
-const dStart = Math.hypot(Sq.pts[0].x, Sq.pts[0].y);
-assert(dStart <= 30, '发车点落在打卡点有效范围内 (' + dStart.toFixed(1) + 'mm)');
-
-console.log('== 场景4: 尖锐折返路径 (急弯如实报告压力角超限与调整建议) ==');
-const pts2 = [{ x: 800, y: 0 }, { x: 1600, y: 600 }, { x: 2400, y: -400 }, { x: 3200, y: 500 }];
-const R2 = E.analyze(prm, pts2);
-assert([R2.stats.length, R2.stats.deltaMaxDeg, R2.stats.camRevs].every(isFinite), '统计量有限');
-assert(R2.cam.profX.every(v => isFinite(v)), '廓线有限');
-assert(R2.stats.designR > 25, '急弯被圆滑 (R=' + R2.stats.designR.toFixed(0) + 'mm)');
-assert(R2.stats.pathMaxDev <= 30, '打卡偏差在容限内 (' + R2.stats.pathMaxDev.toFixed(1) + 'mm)');
-assert(R2.stats.paOk === false && R2.stats.paMax > 30,
-  '急弯半径小 → 压力角超限如实警告 (' + R2.stats.paMax.toFixed(1) + '° > 30°)');
-assert((R2.stats.iReduceTo === null || R2.stats.iReduceTo >= R2.iLo - 1e-9) &&
-  Number.isFinite(R2.stats.eReduceTo) && R2.stats.eReduceTo > 0 && R2.stats.eReduceTo < prm.e,
-  '给出 e 调整建议 (' + R2.stats.eReduceTo.toFixed(1) + 'mm < ' + prm.e + ')');
-
-console.log('== 场景5: 大传动比 (i=90 → 凸轮不足一圈) ==');
-const R3 = E.analyze(Object.assign({}, prm, { i: 90 }), pts);
-assert(R3.stats.camRevs < 1 && R3.stats.camAngleDeg < E.CAM_MIN_DEG, '凸轮不足 300°, 界面提示减小 i');
-
-console.log('== 场景6: 滚子型 (廓线法向偏置 + 自交检测) ==');
-const R4 = E.analyze(Object.assign({}, prm, { i: 36, cartype: 'roller' }), pts);
-let dr4 = 0, cnt4 = 0;
-for (let i = 0; i < 720; i += 24) {
-  const rp = Math.hypot(R4.cam.pitchX[i], R4.cam.pitchY[i]);
-  const rc = Math.hypot(R4.cam.profX[i], R4.cam.profY[i]);
-  dr4 += rp - rc; cnt4++;
-}
-dr4 /= cnt4;
-assert(dr4 > prm.rr - 0.5, '滚子型: 工作廓线内偏置 (等差 ' + dr4.toFixed(2) + ' ≈ 滚子 R' + prm.rr + ')');
-assert(R4.cam.isRoller === true && R4.stats.selfInt >= 0, '滚子型自交检测 (' + R4.stats.selfInt + ' 处)');
-assert(E.analyze(Object.assign({}, prm, { db: 60, rr: 16, cartype: 'roller' }), pts).stats.selfInt >= 1,
-  'db=60/rr=16 触发自交警告');
-
-console.log('== 场景7: 参数覆盖 (devtol / palim) ==');
-const D15 = E.analyze(Object.assign({}, prm, { devtol: 15 }), pts);
-assert(D15.stats.devTol === 15 && D15.stats.pathMaxDev <= 15 + 1e-9, 'devtol=15 生效 (' + D15.stats.pathMaxDev.toFixed(1) + 'mm ≤ 15)');
-const V2 = E.analyze(Object.assign({}, prm, { palim: 5 }), pts);
-assert(V2.stats.paLim === 5 && V2.stats.paOk === false, 'palim=5 生效 (' + V2.stats.paMax.toFixed(1) + '° > 5°)');
-const V1 = E.analyze(Object.assign({}, prm, { db: 30, e: 60 }), pts);
-assert(V1.stats.paOk === false && Number.isFinite(V1.stats.eReduceTo) && V1.stats.eReduceTo > 0 && V1.stats.eReduceTo < 60,
-  '小基圆+大偏距触发超限并给出 e 建议 (' + V1.stats.eReduceTo.toFixed(1) + 'mm)');
-
-console.log('== 场景8: 近折返 — 探索点引导圆滑, 输出有限 ==');
-const FB = E.interpSmoothPath([{x:0,y:0},{x:1000,y:0},{x:999,y:0.5}], {step:2});
-assert(FB.curvOk === true, '近折返在偏差预算内圆滑 (不再标记超差)');
-assert(isFinite(FB.rUsed) && isFinite(FB.length), '超急弯时输出仍有限');
-// 135° 折返且两侧边够长: 探索点圆滑, 弯道更缓
-const UT = E.interpSmoothPath([{x:0,y:0},{x:1000,y:0},{x:800,y:200}], {step:2});
-assert(UT.curvOk === true && UT.rUsed > 30, '135° 折返: 探索点圆滑 (R=' + UT.rUsed.toFixed(0) + 'mm)');
+console.log('== 场景7: 退化输入鲁棒性 ==');
+const RK = E.analyze(prm, [{ x: 100, y: 100 }]);
+assert([RK.stats.length, RK.stats.deltaMaxDeg, RK.stats.camRevs].every(isFinite), '单点兜底输出有限');
+const RK2 = E.analyze(prm, [{ x: 0, y: 0 }, { x: 1000, y: 0 }]);
+assert(RK2.stats.segs > 100, '两点直线采样 (' + RK2.stats.segs + ' 段)');
+const sp = E.splineSample([{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 200, y: 0 }], 2, false);
+assert(sp.every(p => Math.abs(p.y) < 1e-9 && p.x >= -1e-9 && p.x <= 200 + 1e-9), '共线控制点样条不越界');
+const pc = E.smoothPolyline([{ x: 0, y: 0 }, { x: 60, y: 0 }], 4);
+assert(pc.length >= 13, 'smoothPolyline 兜底稠密化 (' + pc.length + ' 点)');
 
 console.log(fail ? ('\n' + fail + ' 项失败') : '\n全部通过 ✔');
 process.exit(fail ? 1 : 0);

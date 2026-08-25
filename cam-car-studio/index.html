@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>小车凸轮设计与运动分析软件 V1.4</title>
+<title>小车凸轮设计与运动分析软件 V1.0</title>
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -14,7 +14,7 @@
     <span id="appicon">
       <svg viewBox="0 0 16 16" width="16" height="16"><circle cx="8" cy="8" r="5" fill="none" stroke="#2a6ebb" stroke-width="1.6"/><circle cx="8" cy="8" r="1.6" fill="#2a6ebb"/><path d="M8 1v3M8 12v3M1 8h3M12 8h3" stroke="#2a6ebb" stroke-width="1.4"/></svg>
     </span>
-    <span id="apptitle">小车凸轮设计与运动分析软件 V1.4 — [默认项目 *]</span>
+    <span id="apptitle">小车凸轮设计与运动分析软件 V1.0 — [默认项目 *]</span>
     <span class="win-btns">
       <button class="wbtn" title="最小化"><svg viewBox="0 0 10 10" width="10" height="10"><path d="M0 5h10" stroke="currentColor"/></svg></button>
       <button class="wbtn" title="最大化"><svg viewBox="0 0 10 10" width="10" height="10"><rect x="0.5" y="0.5" width="9" height="9" fill="none" stroke="currentColor"/></svg></button>
@@ -117,14 +117,12 @@
         <table class="ptable">
           <tr><td class="lbl">主板尺寸 (长×宽)</td><td class="val2">
             <input id="p_bd_l" type="number" step="10" value="360"><i>×</i><input id="p_bd_w" type="number" step="10" value="280"></td><td class="unit">mm</td></tr>
-          <tr><td class="lbl">小车类型</td><td class="val" colspan="2">
-            <select id="p_cartype">
-              <option value="flat" selected>平推型 (工作廓线=ρ=rb+h, 基圆对应直行)</option>
-              <option value="roller">滚子型 (工作廓线=理论廓线内偏置滚子半径)</option>
-            </select></td></tr>
+          <tr><td class="lbl">从动类型</td><td class="val" colspan="2"><span class="dim">平推型 (工作廓线 = ρ = rb+h, 基圆对应直行)</span></td></tr>
           <tr><td class="lbl">主动轮直径 D</td><td class="val"><input id="p_D" type="number" step="5" value="130"></td><td class="unit">mm</td></tr>
-          <tr><td class="lbl">总传动比 i <a class="q" title="自由输入可改: 回路总转角 = (路径长/主动轮周长)×360°÷i; 可行区间见分析结果 (凸轮总转角约束 300°~360°)">ⓘ</a></td><td class="val"><input id="p_i" type="number" step="0.5" value="38"></td><td class="unit">—</td></tr>
+          <tr><td class="lbl">总传动比 i <a class="q" title="自由输入: 凸轮总转角 = (路径长/主动轮周长)×360°÷i; 总回转圈数 S/(πD·i) ≥ 0.5 圈时自动整圈修正 i (iSnapped)">ⓘ</a></td><td class="val"><input id="p_i" type="number" step="0.5" value="38"></td><td class="unit">—</td></tr>
           <tr><td class="lbl">转向偏距 e <a class="q" title="推程 h=e·tanδ: δ>0 凸出基圆(向右转), δ<0 凹入基圆(向左转); e 取负值则左右互换">ⓘ</a></td><td class="val"><input id="p_e" type="number" step="5" value="22"></td><td class="unit">mm</td></tr>
+          <tr><td class="lbl">发车方向 <a class="q" title="车体初始直走方向向量 (dx,dy), 算法按阿克曼几何把整条航向对齐到该方向 (β₀=atan2(dy,dx)); 默认 (1,0) = +X 向前; 原版约定: dx 分量置 0 时按未设置处理回退为 1">ⓘ</a></td><td class="val2">
+            <input id="p_dir_x" type="number" step="0.1" value="1"><i>×</i><input id="p_dir_y" type="number" step="0.1" value="0"></td><td class="unit">(dx,dy)</td></tr>
           <tr><td class="lbl">凸轮厚度 B</td><td class="val"><input id="p_B" type="number" step="1" value="16"></td><td class="unit">mm</td></tr>
           <tr><td class="lbl">凸轮基圆直径 d<sub>b</sub></td><td class="val"><input id="p_db" type="number" step="2" value="160"></td><td class="unit">mm</td></tr>
           <tr><td class="lbl">滚子半径 r<sub>r</sub> <a class="q" title="仅滚子型从动件使用 (滚子型工作廓线=理论廓线内偏置 rr); 平推型无偏置, 此项不影响图形">ⓘ</a></td><td class="val"><input id="p_rr" type="number" step="0.5" value="3"></td><td class="unit">mm</td></tr>
@@ -144,7 +142,7 @@
       </div>
 
       <div class="group grow">
-        <div class="group-title">打卡点坐标 <span class="ghint">(第 1 个点为发车点, 自动沿路径切线出发; 末点回到发车点构成闭环; 路线必须经过每个打卡点有效范围, 默认容限 30mm, 参数 devtol 可调至 15mm)</span></div>
+        <div class="group-title">打卡点坐标 <span class="ghint">(第 1 个点为发车点, 按小车参数区的发车方向出发; 末点回到发车点构成闭环; 路径 = 经过全部打卡点的三次样条插值, 固定步长重采样)</span></div>
         <div class="pt-tools">
           <button class="sbtn" id="btnAddPt">＋ 添加点</button>
           <button class="sbtn" id="btnDelLast">－ 删除末行</button>
@@ -164,13 +162,13 @@
         <table class="rtable">
           <tr><td>路径总长</td><td id="res_len">—</td></tr>
           <tr><td>前轮最大转角</td><td id="res_dmax">—</td></tr>
-          <tr><td>最小转弯半径 <span class="dim" style="font-size:10px">插值·平滑</span></td><td id="res_fr">—</td></tr>
+          <tr><td>最小转弯半径 <span class="dim" style="font-size:10px">样条路径</span></td><td id="res_fr">—</td></tr>
           <tr><td>最小转弯半径</td><td id="res_turn">—</td></tr>
-          <tr><td>打卡点最大偏差 <a class="q" title="路线必须经过每个打卡点的有效范围(15~30mm); 默认容限 30mm, 可通过参数 devtol 调整; 超限时红色 ⚠">ⓘ</a></td><td id="res_dev">—</td></tr>
+          <tr><td>打卡点最大偏差 <a class="q" title="路径为经过全部打卡点的三次样条插值, 样条过点故偏差≈0; 数值为打卡点到前轮轨迹最近距离的最大值">ⓘ</a></td><td id="res_dev">—</td></tr>
           <tr><td>凸轮总转角</td><td id="res_revs">—</td></tr>
-          <tr><td>传动比可行区间</td><td id="res_ibnd">—</td></tr>
+          <tr><td>有效传动比 i <a class="q" title="总回转圈数 ≥ 0.5 圈时自动整圈修正: i_eff = S/(π·D·k), 凸轮恰好回转整数圈 k">ⓘ</a></td><td id="res_ibnd">—</td></tr>
           <tr><td>推程范围 h</td><td id="res_h">—</td></tr>
-          <tr><td>最大压力角 α<sub>max</sub> <a class="q" title="安全约束: αmax &lt; 30° (深链参数 palim 可调整); 超限时减小传动比 i / 转向偏距 e, 或增大基圆直径">ⓘ</a></td><td id="res_pa">—</td></tr>
+          <tr><td>最大压力角 α<sub>max</sub> <a class="q" title="安全约束: αmax &lt; 30°; 超限时减小传动比 i / 转向偏距 e, 或增大基圆直径">ⓘ</a></td><td id="res_pa">—</td></tr>
           <tr><td>实际廓线 ρ 范围</td><td id="res_rho">—</td></tr>
         </table>
       </div>
@@ -215,11 +213,11 @@
   <div id="aboutDlg">
     <div class="dlg-title">关于本软件</div>
     <div class="dlg-body">
-      <b>小车凸轮设计与运动分析软件 V1.4</b><br>
+      <b>小车凸轮设计与运动分析软件 V1.0</b><br>
       面向无碳重力驱动小车的凸轮转向机构 CAD/CAE 分析:<br>
       由打卡点坐标与小车参数, 综合直动平推从动盘形凸轮廓线,<br>
       并输出前轮 / 读卡器 / 主动轮 / 从动轮运动轨迹。<br><br>
-      <span class="dim">模型: 插值·重采样·平滑路径 (规则插值 + 自适应高斯平滑) + 自行车转向 ODE + 盘形凸轮廓线综合。</span>
+      <span class="dim">模型 (最初版方案): 三次样条插值 + 固定步长重采样路径, 切线/曲率 + 阿克曼转向几何 δ=arctan(L·κ), h=e·tanδ 平推推程, 凸轮角 θ=2s/(D·i) 整圈对齐, 盘形凸轮廓线综合。</span>
     </div>
     <div class="dlg-foot"><button class="sbtn" id="btnAboutOk">确定</button></div>
   </div>
