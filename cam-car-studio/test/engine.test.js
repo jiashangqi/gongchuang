@@ -4,9 +4,9 @@
 const E = require('../js/engine.js');
 
 const prm = {
-  bd_l: 360, bd_w: 280, cartype: 'flat',
+  bd_l: 360, bd_w: 280,
   D: 130, i: 38, e: 22, B: 16, db: 160, rr: 3,
-  dir_x: 1, dir_y: 0,
+  /* 不发车方向参数: 由算法自动取路径起点切线 (β₀=ψ₀, 起步零转角) */
   dw_x: -105, dw_y: -72.05, dn_x: -105, dn_y: 110.8, rd_x: 0, rd_y: 20
 };
 const pts = [
@@ -111,19 +111,19 @@ pts.forEach(p => {
   if (best > maxDev) maxDev = best;
 });
 assert(maxDev < 1, '样条通过全部打卡点 (最大偏差 ' + maxDev.toFixed(3) + 'mm ≈ 0)');
-// β₀ = 发车方向 (默认 (1,0) = +X)
-assert(Math.abs(E.wrapPi(R.beta[0] - 0)) < 1e-6, 'β₀ = 发车方向 (0°)');
+// β₀ = 路径起点切线 ψ₀ (算法自动决定发车方向, 起步零转角)
+assert(Math.abs(E.wrapPi(R.beta[0] - R.path.psi[0])) < 1e-6,
+  'β₀ = 路径起点切线 ψ₀ (' + (R.path.psi[0] * E.DEG).toFixed(2) + '°) 算法自动决定');
+assert(Math.abs(R.delta[0] * E.DEG) < 3, '起步转角≈0 (δ₀=' + (R.delta[0] * E.DEG).toFixed(2) + '°)');
 assert(Math.abs(E.wrapPi(R.beta[R.path.n - 1] - R.beta[0])) < 0.02 &&
        Math.abs(E.wrapPi(R.path.psi[R.path.n - 1] - R.path.psi[0])) < 0.02,
   '闭环接缝连续 (β/ψ 尾接首, 差 < 0.02rad)');
 
 console.log('== 场景2: 纯圆弧解析算例 (阿克曼 δ = arctan(L·κ) 验证) ==');
-// 圆 R=1200, 每 15° 一节点, 闭环; 发车方向沿 +Y (圆起点切向)
+// 圆 R=1200, 每 15° 一节点, 闭环; 显式发车方向 dir=(0,1) 沿 +Y (圆起点切向)
 const RC = 1200, cpts = [];
 for (let a = 0; a <= 360; a += 15) cpts.push({ x: RC * Math.cos(a * Math.PI / 180), y: RC * Math.sin(a * Math.PI / 180) });
-// 注意: 最初版代码 dirAng = atan2(dir_y || 0, dir_x || 1), dir_x=0 会被当作未设置回退为 1,
-// 故用 x=0.001 表达 ~+Y 方向 (该行为与原版一致)
-const prmC = Object.assign({}, prm, { dir_x: 0.001, dir_y: 1, i: 200 });   // i=200 → revs<0.5 不整圈修正
+const prmC = Object.assign({}, prm, { dir_x: 0, dir_y: 1, i: 200 });   // i=200 → revs<0.5 不整圈修正
 const RC2 = E.analyze(prmC, cpts);
 const Lc = Math.abs(prmC.dw_x), dIdeal = Math.atan(Lc / RC) * E.DEG;   // ≈5.00°
 assert(RC2.iSnapped === false, 'i=200: 总圈数 < 0.5 → 不整圈修正, i_eff = 200');
@@ -148,11 +148,11 @@ assert(E.analyze(prm, pts).iSnapped === true, '默认 SnapRevs=true → 整圈�
 assert(Math.abs(E.analyze(prm, pts).iEff - E.analyze(prm, pts, { snapRevs: false }).iEff) > 1e-6,
   '修正后的 i_eff 与输入 i 不同');
 
-console.log('== 场景4: 发车方向对齐与轨迹刚体映射 ==');
-const prmD = Object.assign({}, prm, { dir_x: 0.001, dir_y: 1 });   // ≈ +Y (避开原版 dir_x=0 回退默认)
+console.log('== 场景4: 显式发车方向覆盖与轨迹刚体映射 ==');
+const prmD = Object.assign({}, prm, { dir_x: 0, dir_y: 1 });   // 显式覆盖: β₀ = atan2(1,0) = 90°
 const R4 = E.analyze(prmD, [{ x: 0, y: 0 }, { x: 1000, y: 0 }]);
 const dAng = Math.atan2(prmD.dir_y, prmD.dir_x);
-assert(Math.abs(E.wrapPi(R4.beta[0] - dAng)) < 1e-6, 'dir=(0.001,1) → β₀≈90°');
+assert(Math.abs(E.wrapPi(R4.beta[0] - dAng)) < 1e-6, 'dir=(0,1) → β₀=90° (显式覆盖优先)');
 // 读卡器 (0,20) 在体坐标 +Y (沿两轮连线) → 世界 = R(β₀)·(0,20) = (−20·sinβ₀, 20·cosβ₀)
 const ex = -20 * Math.sin(dAng), ey = 20 * Math.cos(dAng);
 assert(Math.abs(R4.traj.reader[0].x - ex) < 1e-6 && Math.abs(R4.traj.reader[0].y - ey) < 1e-6,

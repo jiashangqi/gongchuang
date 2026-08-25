@@ -466,7 +466,11 @@
 
     var path = buildPath(filt, 2);
     var L = Math.max(30, Math.abs(Number(prm.dw_x) || 200));            // 轴距
-    var dirAng = Math.atan2(Number(prm.dir_y) || 0, Number(prm.dir_x) || 1);
+    /* 发车方向: 未显式给出 dir_x/dir_y 时由算法自动取路径起点切线
+     * (β₀ = ψ₀, 起步零转角); 显式给出时按 atan2(dir_y,dir_x) 覆盖 */
+    var dirAng = (Number.isFinite(+prm.dir_x) && Number.isFinite(+prm.dir_y))
+      ? Math.atan2(Number(prm.dir_y), Number(prm.dir_x))
+      : path.psi[0];
     var sa = steeringAngles(path, L, dirAng);
     var n = path.n, j;
     var e = Number(prm.e) || 0;

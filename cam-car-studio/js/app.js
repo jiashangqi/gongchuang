@@ -95,7 +95,8 @@
   var DEFAULT_PARAMS = {
     bd_l: 360, bd_w: 280,
     D: 130, i: 38, e: 22, B: 16, db: 160, rr: 3,
-    dir_x: 1, dir_y: 0,                          // 发车方向 (β₀=atan2(dir_y,dir_x))
+    /* 发车方向不设参数: 由算法自动取路径起点切线 (β₀=ψ₀, 起步零转角);
+     * 需要显式覆盖时仍可通过深链 ?p={dir_x,dir_y} 传入 */
     dw_x: -105, dw_y: -72.05,
     dn_x: -105, dn_y: 110.8,
     rd_x: 0, rd_y: 20
@@ -307,7 +308,7 @@
     var f0 = R.traj.front[0];
     drawCarPose(0, true, X, Y, sc, ctx);
 
-    /* 发车方向箭头: 由小车参数区 dir_x/dir_y 给定, β₀ 即其方向 */
+    /* 发车方向箭头: 算法自动确定 = 路径起点切线 ψ₀ (β₀ 即对其对齐) */
     var dirA = R.beta[0];
     ctx.strokeStyle = '#2e7d32'; ctx.fillStyle = '#2e7d32'; ctx.lineWidth = 1.6; ctx.setLineDash([]);
     ctx.beginPath();

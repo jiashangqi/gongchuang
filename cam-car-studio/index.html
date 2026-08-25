@@ -121,8 +121,6 @@
           <tr><td class="lbl">主动轮直径 D</td><td class="val"><input id="p_D" type="number" step="5" value="130"></td><td class="unit">mm</td></tr>
           <tr><td class="lbl">总传动比 i <a class="q" title="自由输入: 凸轮总转角 = (路径长/主动轮周长)×360°÷i; 总回转圈数 S/(πD·i) ≥ 0.5 圈时自动整圈修正 i (iSnapped)">ⓘ</a></td><td class="val"><input id="p_i" type="number" step="0.5" value="38"></td><td class="unit">—</td></tr>
           <tr><td class="lbl">转向偏距 e <a class="q" title="推程 h=e·tanδ: δ>0 凸出基圆(向右转), δ<0 凹入基圆(向左转); e 取负值则左右互换">ⓘ</a></td><td class="val"><input id="p_e" type="number" step="5" value="22"></td><td class="unit">mm</td></tr>
-          <tr><td class="lbl">发车方向 <a class="q" title="车体初始直走方向向量 (dx,dy), 算法按阿克曼几何把整条航向对齐到该方向 (β₀=atan2(dy,dx)); 默认 (1,0) = +X 向前; 原版约定: dx 分量置 0 时按未设置处理回退为 1">ⓘ</a></td><td class="val2">
-            <input id="p_dir_x" type="number" step="0.1" value="1"><i>×</i><input id="p_dir_y" type="number" step="0.1" value="0"></td><td class="unit">(dx,dy)</td></tr>
           <tr><td class="lbl">凸轮厚度 B</td><td class="val"><input id="p_B" type="number" step="1" value="16"></td><td class="unit">mm</td></tr>
           <tr><td class="lbl">凸轮基圆直径 d<sub>b</sub></td><td class="val"><input id="p_db" type="number" step="2" value="160"></td><td class="unit">mm</td></tr>
           <tr><td class="lbl">滚子半径 r<sub>r</sub> <a class="q" title="仅滚子型从动件使用 (滚子型工作廓线=理论廓线内偏置 rr); 平推型无偏置, 此项不影响图形">ⓘ</a></td><td class="val"><input id="p_rr" type="number" step="0.5" value="3"></td><td class="unit">mm</td></tr>
@@ -142,7 +140,7 @@
       </div>
 
       <div class="group grow">
-        <div class="group-title">打卡点坐标 <span class="ghint">(第 1 个点为发车点, 按小车参数区的发车方向出发; 末点回到发车点构成闭环; 路径 = 经过全部打卡点的三次样条插值, 固定步长重采样)</span></div>
+        <div class="group-title">打卡点坐标 <span class="ghint">(第 1 个点为发车点, 发车方向由算法自动取路径起点切线; 末点回到发车点构成闭环; 路径 = 经过全部打卡点的三次样条插值, 固定步长重采样)</span></div>
         <div class="pt-tools">
           <button class="sbtn" id="btnAddPt">＋ 添加点</button>
           <button class="sbtn" id="btnDelLast">－ 删除末行</button>
