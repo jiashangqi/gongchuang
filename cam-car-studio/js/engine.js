@@ -2,11 +2,13 @@
  * 小车凸轮设计与运动分析软件 —— 计算内核 (无 DOM 依赖, 可被 Node 测试)
  *
  * 运动学模型 (最初版算法方案, 已从 V1.4 插值·重采样·平滑 + 自行车
- * 模型 ODE 回退至此):
- *   1. 路径: 打卡点序列构成控制多边形, 三次 Catmull–Rom 样条插值
- *      (splineSample) 后按固定步长 (默认 2mm) 等弧长重采样 (buildPath):
- *      样条**严格通过全部打卡点**; 末点回到发车点 (≤5mm) 按环形闭环
- *      处理 (去掉重复封闭点, 样条首尾回绕)。
+ * 模型 ODE 回退至此, 并将样条升级为曲率连续的 C2 三次样条以消除
+ * 轮子轨迹高频抖动):
+ *   1. 路径: 打卡点序列构成控制多边形, **C2 三次样条插值**
+ *      (splineSample, 闭环周期边界 / 开路径自然边界, 通过全部打卡点)
+ *      + 固定步长 (默认 2mm) 等弧长重采样 (buildPath);
+ *      切向角 psi 取样条解析切线 (非弦线差分, 无逐样本抖动);
+ *      末点回到发车点 (≤5mm) 按环形闭环处理。
  *   2. 转向解算 (阿克曼转向几何): 计算路径切向角 ψ (切线) 与离散
  *      曲率 κ = dψ/ds (曲率), 直接求前轮转角 δ = arctan(L·κ),
  *      L = 轴距 (主动轮纵向偏距 |dw_x|); 车身航向角 β = ψ − δ,
@@ -71,41 +73,116 @@
     return out;
   }
 
-  /* ---------- 三次 Catmull–Rom 样条采样 ----------
-   * 对控制点序列 (可闭环) 做 Catmull–Rom 插值逼近; 每段按弦长细分
-   * (细分粒度 ≈ step/4), 输出稠密折线。开放端点按端点重复处理
-   * (P0=P1 / P3=P2)。样条曲线通过全部控制点 (打卡点)。 */
-  function splineSample(ctrl, step, closed) {
-    var n = ctrl.length, out = [];
-    if (n < 2) return ctrl.map(function (p) { return { x: p.x, y: p.y }; });
-    var subLen = Math.max((step || 2) / 4, 0.1);
-    var M = closed ? n : n - 1;
-    var i, k;
-    for (i = 0; i < M; i++) {
-      var P1 = ctrl[i], P2 = ctrl[(i + 1) % n];
-      var P0 = ctrl[closed ? (i - 1 + n) % n : Math.max(0, i - 1)];
-      var P3 = ctrl[closed ? (i + 2) % n : Math.min(n - 1, i + 2)];
-      var chord = Math.hypot(P2.x - P1.x, P2.y - P1.y);
-      var segs = Math.max(4, Math.min(64, Math.ceil(chord / subLen)));
-      for (k = 0; k < segs; k++) {
-        var t = k / segs, t2 = t * t, t3 = t2 * t;
-        out.push({
-          x: 0.5 * (2 * P1.x + (-P0.x + P2.x) * t +
-                   (2 * P0.x - 5 * P1.x + 4 * P2.x - P3.x) * t2 +
-                   (-P0.x + 3 * P1.x - 3 * P2.x + P3.x) * t3),
-          y: 0.5 * (2 * P1.y + (-P0.y + P2.y) * t +
-                   (2 * P0.y - 5 * P1.y + 4 * P2.y - P3.y) * t2 +
-                   (-P0.y + 3 * P1.y - 3 * P2.y + P3.y) * t3)
-        });
+  /* ---------- C2 三次样条插值 (经典样条, 曲率连续) ----------
+   * 对控制点序列 (可闭环) 解三弯矩方程组 (闭环: 周期边界; 开路径:
+   * 自然边界 M₀=Mₙ₋₁=0), 得到每段三次多项式的二阶导 M (对段参数 t)。
+   * 样条通过全部控制点 (打卡点), 切线/曲率连续 → 无 Catmull–Rom 式
+   * 节点间曲率脉动 (这是轮子轨迹抖动的根源, 已修复)。 */
+  function splineBuild(ctrl, closed) {
+    var n = ctrl.length, i;
+    var h = new Array(n);
+    for (i = 0; i < n; i++)
+      h[i] = Math.hypot(ctrl[(i + 1) % n].x - ctrl[i].x,
+                        ctrl[(i + 1) % n].y - ctrl[i].y) || 1e-9;
+    function solve(coord) {
+      var v = function (p) { return coord === 'x' ? p.x : p.y; };
+      var rhs = new Array(n), row, col, r;
+      for (i = 0; i < n; i++) {
+        var im1 = (i - 1 + n) % n;
+        rhs[i] = closed
+          ? 6 * ((v(ctrl[(i + 1) % n]) - v(ctrl[i])) / h[i] -
+                 (v(ctrl[i]) - v(ctrl[im1])) / h[im1])
+          : (i === 0 || i === n - 1 ? 0
+             : 6 * ((v(ctrl[i + 1]) - v(ctrl[i])) / h[i] -
+                    (v(ctrl[i]) - v(ctrl[i - 1])) / h[i - 1]));
       }
+      /* 三弯矩方程组 (n 很小, 直接高斯消元; 闭环节矩阵亦然) */
+      var M = [];
+      for (i = 0; i < n; i++) {
+        row = new Array(n).fill(0);
+        im1 = (i - 1 + n) % n;
+        if (closed) {
+          row[im1] = h[im1]; row[i] = 2 * (h[im1] + h[i]); row[(i + 1) % n] = h[i];
+        } else if (i === 0 || i === n - 1) {
+          row[i] = 1;                          // 自然边界: M = 0
+        } else {
+          row[i - 1] = h[i - 1]; row[i] = 2 * (h[i - 1] + h[i]); row[i + 1] = h[i];
+        }
+        M.push(row.concat([rhs[i]]));
+      }
+      for (col = 0; col < n; col++) {
+        var piv = col;
+        for (r = col + 1; r < n; r++)
+          if (Math.abs(M[r][col]) > Math.abs(M[piv][col])) piv = r;
+        if (Math.abs(M[piv][col]) < 1e-14) continue;
+        var tmp = M[col]; M[col] = M[piv]; M[piv] = tmp;
+        for (r = col + 1; r < n; r++) {
+          var f = M[r][col] / M[col][col];
+          if (f === 0) continue;
+          for (var c2 = col; c2 <= n; c2++) M[r][c2] -= f * M[col][c2];
+        }
+      }
+      var x = new Array(n).fill(0);
+      for (r = n - 1; r >= 0; r--) {
+        var s = M[r][n];
+        for (col = r + 1; col < n; col++) s -= M[r][col] * x[col];
+        x[r] = M[r][r] !== 0 ? s / M[r][r] : 0;
+      }
+      return x;
     }
-    out.push({ x: ctrl[closed ? 0 : n - 1].x, y: ctrl[closed ? 0 : n - 1].y });
+    return { h: h, Mx: solve('x'), My: solve('y'), n: n };
+  }
+
+  /* 段 i 内 t∈[0,1] 处: 位置与一阶导 (方向) */
+  function splineEvalAt(c, ctrl, i, t) {
+    var A = 1 - t, B = t, h2 = c.h[i] * c.h[i], i2 = (i + 1) % c.n;
+    var CA = h2 / 6 * (A * A * A - A), CB = h2 / 6 * (B * B * B - B);
+    return {
+      x: A * ctrl[i].x + B * ctrl[i2].x + CA * c.Mx[i] + CB * c.Mx[i2],
+      y: A * ctrl[i].y + B * ctrl[i2].y + CA * c.My[i] + CB * c.My[i2],
+      dx: -ctrl[i].x + ctrl[i2].x + h2 / 6 * (1 - 3 * A * A) * c.Mx[i] +
+          h2 / 6 * (3 * B * B - 1) * c.Mx[i2],
+      dy: -ctrl[i].y + ctrl[i2].y + h2 / 6 * (1 - 3 * A * A) * c.My[i] +
+          h2 / 6 * (3 * B * B - 1) * c.My[i2]
+    };
+  }
+
+  /* ---------- 样条稠密采样 ----------
+   * 每段按弦长细分 (细分粒度 ≈ step/4) 输出稠密折线点,
+   * 附解析切线 (dx,dy); 输出即样条本身的 CAD 精度逼近。 */
+  function sampleDense(c, ctrl, step, closed) {
+    var n = ctrl.length, M = closed ? n : n - 1, i, k;
+    var out = [];
+    var subLen = Math.max((step || 2) / 4, 0.1);
+    for (i = 0; i < M; i++) {
+      var cnt = Math.max(4, Math.ceil(c.h[i] / subLen));
+      for (k = 0; k < cnt; k++) out.push(splineEvalAt(c, ctrl, i, k / cnt));
+    }
+    if (closed) {
+      out.push({ x: ctrl[0].x, y: ctrl[0].y, dx: out[0].dx, dy: out[0].dy });
+    } else {
+      var pe = splineEvalAt(c, ctrl, n - 2, 1);
+      out.push({ x: pe.x, y: pe.y, dx: pe.dx, dy: pe.dy });
+    }
     return out;
+  }
+
+  /* ---------- 三次样条采样 (公开导出) ----------
+   * 稠密折线点列 [{x,y}]; 与 buildPath 同一插值内核。 */
+  function splineSample(ctrl, step, closed) {
+    var n = ctrl.length;
+    if (n < 2) return ctrl.map(function (p) { return { x: p.x, y: p.y }; });
+    var c = splineBuild(ctrl, closed);
+    return sampleDense(c, ctrl, step, closed).map(function (p) {
+      return { x: p.x, y: p.y };
+    });
   }
 
   /* ---------- 固定步长等弧长重采样 ----------
    * 沿稠密折线 (可闭环) 按固定弧长步长取样, 输出 s 严格等间距的
-   * 均匀点列; 闭环补精确封闭样本 (尾点 = 首点), 开路径尾点取终点。 */
+   * 均匀点列; 闭环补精确封闭样本 (尾点 = 首点), 开路径尾点取终点。
+   * psi: 由稠密点解析切线线性混合 (端点间距 ~step/4, 三阶精度),
+   * 避免弦线差分带来的逐样本切向抖动。 */
   function resampleFixedStep(dense, step, closed) {
     var nD = dense.length, i;
     var M = closed ? nD : nD - 1;                 // 段数
@@ -115,10 +192,14 @@
       var l = Math.hypot(b.x - a.x, b.y - a.y);
       segL[i] = l; total += l;
     }
-    if (!(total > 1e-9)) return { pts: dense.slice(), s: new Float64Array(nD) };
+    if (!(total > 1e-9)) {
+      var zero = new Float64Array(nD);
+      return { pts: dense.map(function (p) { return { x: p.x, y: p.y }; }),
+               s: zero, psi: dense.map(function () { return 0; }) };
+    }
     var N = Math.max(8, Math.round(total / Math.max(step || 2, 0.5)));
     var dsp = total / N;
-    var out = [], ss = new Float64Array(N + 1);
+    var out = [], ss = new Float64Array(N + 1), psi = new Array(N + 1);
     var seg = 0, acc = 0, q;
     for (q = 0; q <= N; q++) {
       var tgt = q * dsp;
@@ -127,60 +208,62 @@
       var jb = (seg + 1) % nD;
       out.push({ x: dense[seg].x + (dense[jb].x - dense[seg].x) * f,
                  y: dense[seg].y + (dense[jb].y - dense[seg].y) * f });
+      var tx = dense[seg].dx + (dense[jb].dx - dense[seg].dx) * f;
+      var ty = dense[seg].dy + (dense[jb].dy - dense[seg].dy) * f;
+      psi[q] = Math.atan2(ty, tx);
       ss[q] = tgt;
     }
-    if (closed) out[N] = { x: out[0].x, y: out[0].y };  // 精确闭环
-    else out[N] = { x: dense[nD - 1].x, y: dense[nD - 1].y };
-    return { pts: out, s: ss };
-  }
-
-  /* 折线切向角 (相邻差分; 闭环按环形索引) */
-  function tangentFrom(pts, closed) {
-    var n = pts.length, w = new Array(n), i;
-    for (i = 0; i < n; i++) {
-      var ia = closed ? (i - 1 + n) % n : Math.max(0, i - 1);
-      var ib = closed ? (i + 1) % n : Math.min(n - 1, i + 1);
-      w[i] = Math.atan2(pts[ib].y - pts[ia].y, pts[ib].x - pts[ia].x);
+    if (closed) {
+      out[N] = { x: out[0].x, y: out[0].y };     // 精确闭环
+      psi[N] = psi[0];                           // 接缝切向一致
+    } else {
+      out[N] = { x: dense[nD - 1].x, y: dense[nD - 1].y };
     }
-    return w;
+    return { pts: out, s: ss, psi: psi };
   }
 
-  /* ---------- 路径构建: 样条插值 + 固定步长重采样 ----------
+  /* ---------- 路径构建: C2 三次样条插值 + 固定步长重采样 ----------
    * buildPath(ctrl, step) -> { pts, s, psi, n, length, closed }
    * 样条通过全部控制点 (打卡点); 末点回到首点 (≤5mm) 视为环形闭环。
-   * s: 弧长表 (固定步长, 严格等间距), psi: 切向角 (单位 rad)。 */
+   * s: 弧长表 (固定步长, 严格等间距), psi: 切向角 (样条解析切线)。 */
   function buildPath(ctrl, step) {
     var n0 = ctrl.length;
+    if (n0 < 2) return { pts: ctrl.map(function (p) { return { x: p.x, y: p.y }; }),
+                         s: new Float64Array(n0), psi: ctrl.map(function () { return 0; }),
+                         n: n0, length: 0, closed: false };
     var closed = n0 >= 3 &&
       Math.hypot(ctrl[n0 - 1].x - ctrl[0].x, ctrl[n0 - 1].y - ctrl[0].y) <= 5;
     var ring = closed ? ctrl.slice(0, n0 - 1) : ctrl.slice();
-    var dense = splineSample(ring, step, closed);
+    var c = splineBuild(ring, closed);
+    var dense = sampleDense(c, ring, step, closed);
     var rsp = resampleFixedStep(dense, step, closed);
     var pts = rsp.pts, s = rsp.s, n = pts.length;
-    var psi = tangentFrom(pts, closed);
-    return { pts: pts, s: s, psi: psi, n: n, length: s[n - 1], closed: closed };
+    return { pts: pts, s: s, psi: rsp.psi, n: n, length: s[n - 1], closed: closed };
   }
 
   /* ---------- 阿克曼转向几何 ----------
    * path: buildPath 输出; L: 轴距 (mm); dirAng: 发车方向 (rad)
    * 由路径离散曲率 κ = dψ/ds 直接求前轮转角 δ = arctan(L·κ)
    * (tanδ = L/R, R = 前轮轨迹转弯半径), 车身航向 β = ψ − δ,
-   * 整条航向平移使 β₀ = dirAng (发车方向由用户给定, 起步零转角)。 */
+   * 整条航向平移使 β₀ = dirAng (发车方向由用户给定, 起步零转角)。
+   * 闭环曲率按「环样本 = n−1」索引 (跳过封闭重复样本), 接缝处
+   * κ 用跨接缝相邻样本对, 避免重复样本造成的减半/跳变伪影。 */
   function steeringAngles(path, L, dirAng) {
     var n = path.n, closed = path.closed, i;
     var psi = path.psi, s = path.s;
-    /* 固定步长重采样的弧长步 (闭环按样本序号差 × 步长求弧长,
-     * 避免接缝处 s 线性表 (尾点=首点, s=L) 造成相邻弧长误判) */
+    /* 固定步长重采样的弧长步; 闭环时按样本序号差 × 步长求弧长 */
     var h = closed && n > 1 ? s[1] - s[0] : 0;
+    var R = closed ? n - 1 : n;               // 环样本数 (不含封闭重复点)
     /* 离散曲率 κ = dψ/ds (mm⁻¹) */
     var kappa = new Float64Array(n);
     for (i = 0; i < n; i++) {
-      var ia = closed ? (i - 1 + n) % n : Math.max(0, i - 1);
-      var ib = closed ? (i + 1) % n : Math.min(n - 1, i + 1);
+      if (closed && i === R) { kappa[i] = kappa[0]; continue; }  // 重复样本 = 首点
+      var ia = closed ? (i - 1 + R) % R : Math.max(0, i - 1);
+      var ib = closed ? (i + 1) % R : Math.min(n - 1, i + 1);
       var ds;
       if (closed) {
-        var di = Math.abs(ib - ia), dn = Math.abs(di - n);
-        ds = (di < dn ? di : dn) * h;          // 环形最短弧长
+        var di = Math.abs(ib - ia), dn = Math.abs(di - R);
+        ds = (di < dn ? di : dn) * h;         // 环形最短弧长
       } else {
         ds = s[ib] - s[ia];
       }

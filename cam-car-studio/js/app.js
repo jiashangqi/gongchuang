@@ -19,12 +19,14 @@
   function pathMinTurn(path) {               // 样条路径最小转弯半径 1/max|κ|
     var n = path.n, closed = path.closed, kMax = 0, i;
     var h = closed && n > 1 ? path.s[1] - path.s[0] : 0;
+    var R = closed ? n - 1 : n;            // 环样本数 (不含封闭重复点)
     for (i = 0; i < n; i++) {
-      var ia = closed ? (i - 1 + n) % n : Math.max(0, i - 1);
-      var ib = closed ? (i + 1) % n : Math.min(n - 1, i + 1);
+      if (closed && i === R) continue;     // 重复样本 = 首点
+      var ia = closed ? (i - 1 + R) % R : Math.max(0, i - 1);
+      var ib = closed ? (i + 1) % R : Math.min(n - 1, i + 1);
       var ds;
       if (closed) {
-        var di = Math.abs(ib - ia), dn = Math.abs(di - n);
+        var di = Math.abs(ib - ia), dn = Math.abs(di - R);
         ds = (di < dn ? di : dn) * h;
       } else {
         ds = path.s[ib] - path.s[ia];

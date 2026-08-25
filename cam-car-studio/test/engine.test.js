@@ -46,15 +46,37 @@ const ds0 = R.path.s[1] - R.path.s[0], ds1 = R.path.s[2] - R.path.s[1];
 assert(Math.abs(ds0 - ds1) < 1e-9 && ds0 > 1.5 && ds0 < 2.5,
   '固定步长重采样 (步长 ' + ds0.toFixed(3) + 'mm, 等间距)');
 assert(R.delta.every(d => isFinite(d)), '前轮转角序列全部有限');
-assert(st.deltaMaxDeg > 1 && st.deltaMaxDeg < 89,
-  '最大转角在合理范围 (' + st.deltaMaxDeg.toFixed(2) + '°, δ=arctan(L·κ))');
-// 阿克曼几何: 直线段 δ≈0 (曲率≈0)
-let straightD = 0, cnt = 0;
-for (let i = 0; i < R.delta.length; i++) {
-  if (R.path.s[i] > 300 && R.path.s[i] < 2300) { straightD += Math.abs(R.delta[i]); cnt++; }
+assert(st.deltaMaxDeg > 2 && st.deltaMaxDeg < 20,
+  '最大转角在合理范围 (' + st.deltaMaxDeg.toFixed(2) + '°, δ=arctan(L·κ), 赛道 R≈1200/L=105 → 理论 ≈5°)');
+// 抖动回归: C2 样条 + 解析切线 + 环形索引修正后, δ 逐样本跳变应极小
+let maxDd = 0;
+for (let i = 1; i < R.delta.length; i++)
+  maxDd = Math.max(maxDd, Math.abs(E.wrapPi(R.delta[i] - R.delta[i - 1])) * E.DEG);
+assert(maxDd < 0.5, '无高频转向抖动 (Δδmax/样本 = ' + maxDd.toFixed(3) + '° ≪ 0.5°)');
+// 轨迹平滑性: 20mm 跨度三点半径, 四轨迹最小半径 ≥ 300mm (无尖角/折叠)
+function circR(A, B, C) {
+  const a2 = Math.hypot(B.x - C.x, B.y - C.y), b2 = Math.hypot(A.x - C.x, A.y - C.y),
+        c2 = Math.hypot(A.x - B.x, A.y - B.y);
+  const den = Math.sqrt(2 * (a2 * a2 * b2 * b2 + b2 * b2 * c2 * c2 + c2 * c2 * a2 * a2) -
+                        (Math.pow(a2, 4) + Math.pow(b2, 4) + Math.pow(c2, 4)));
+  return den > 0 ? a2 * b2 * c2 / den : Infinity;
 }
-assert(straightD / cnt < 0.15 * Math.PI / 180,
-  '底部直线段转角≈0 (' + (straightD / cnt * E.DEG).toFixed(2) + '°)');
+['front', 'reader', 'drive', 'driven'].forEach(k => {
+  const t = R.traj[k];
+  let rMin = Infinity;
+  for (let i = 10; i + 10 < t.length; i++) rMin = Math.min(rMin, circR(t[i - 10], t[i], t[i + 10]));
+  assert(rMin > 300, '轨迹 ' + k + ' 平滑 (20mm跨度最小半径 ' + rMin.toFixed(0) + 'mm ≥ 300)');
+});
+// 阿克曼几何: 直线段 δ 只余 C2 弧↔直线过渡微弯 (≤2°, R>3km级)
+let straightD = 0, cnt = 0, straightMax = 0;
+for (let i = 0; i < R.delta.length; i++) {
+  if (R.path.s[i] > 200 && R.path.s[i] < 3100) {
+    straightD += Math.abs(R.delta[i]); cnt++;
+    straightMax = Math.max(straightMax, Math.abs(R.delta[i]));
+  }
+}
+assert(straightD / cnt < 2 * Math.PI / 180,
+  '底部直线段转角≈0 (平均 ' + (straightD / cnt * E.DEG).toFixed(2) + '°, 最大 ' + (straightMax * E.DEG).toFixed(2) + '° = C2 过渡微弯)');
 // 整圈对齐: 默认 i=38, 总回转圈数 ≥0.5 → iSnapped, 凸轮恰转整数圈
 assert(R.iSnapped === true, '整圈对齐触发 (revsRaw≈' + (st.length / (Math.PI * prm.D * prm.i)).toFixed(3) + ' ≥ 0.5)');
 assert(Math.abs(st.camRevs - Math.round(st.camRevs)) < 1e-6,
@@ -63,7 +85,8 @@ assert(Math.abs(R.iEff - st.length / (Math.PI * prm.D * Math.round(st.camRevs)))
   'i_eff = S/(π·D·k) = ' + R.iEff.toFixed(2));
 assert(st.hMax > 1 && isFinite(st.hMin) && st.hMin <= 0,
   '推程 h 有效且含凹入段 (' + st.hMin.toFixed(2) + '~' + st.hMax.toFixed(2) + ')');
-assert(st.paMax > 0 && isFinite(st.paMax), '压力角有限 (' + st.paMax.toFixed(1) + '°)');
+assert(st.paMax > 0 && st.paMax < 30,
+  '压力角在 30° 安全限内 (' + st.paMax.toFixed(1) + '°, 无过度急弯)');
 const hw1 = R.cam.hWrap; let jump = 0;
 for (let hb = 0; hb < hw1.length; hb++) jump = Math.max(jump, Math.abs(hw1[(hb + 1) % hw1.length] - hw1[hb]));
 assert(jump < 2, '廓线光顺 (' + jump.toFixed(2) + 'mm)');
@@ -146,8 +169,10 @@ assert(Ls.delta.every(d => isFinite(d)), '转角有限');
 let dSum = 0;
 for (let i = 0; i < Ls.delta.length; i++) dSum += Ls.delta[i];
 assert(dSum > 0, '左转全程 δ 积分 > 0 (' + (dSum * E.DEG).toFixed(1) + '°·mm)');
-assert(Math.abs(E.wrapPi(Ls.beta[Ls.beta.length - 1] - Math.PI / 2)) < 0.2,
-  '末段航向 β → +Y (' + (Ls.beta[Ls.beta.length - 1] * E.DEG).toFixed(1) + '°)');
+// 整段净转向 ≈ +90° (自然边界端部有摆角, 宽容差)
+const dTurn = E.wrapPi(Ls.beta[Ls.beta.length - 1] - Ls.beta[0]);
+assert(dTurn > 0.5 && dTurn < 2.8,
+  '净转向 +X→+Y (' + (dTurn * E.DEG).toFixed(1) + '°)');
 
 console.log('== 场景6: 凸轮廓线综合 (平推/滚子; 最初版 analyze 恒为平推) ==');
 // 最初版分析入口: buildCam(theta,h,rb,rr) 不传从动形式 → 恒为平推型 (工作廓线=理论廓线)
