@@ -570,10 +570,20 @@
      *      逐轮重算曲率直到全部达标 (ρ≥rmin 或迭代上限)
      *   3. 等弧长重采样, 保证下游 δ(s)/凸轮 θ=2s/(D·i) 的均匀弧长参数
      * rmin: prm.rmin (mm), 默认 150 —— 可视为"最大曲率界限"的倒数 */
+    /* 路径算法选择 (prm.pathMode):
+     *   'relax' (默认) — 插值 → 方案A急弯外扩 → 等弧长重采样
+     *   'spline'       — 原算法: 插值后直接重采样, 不做外扩 */
     var rawPath = buildPath(filt, 2, { forceOpen: true });
+    var useRelax = prm.pathMode !== 'spline' && prm.pathMode !== 'fillet';
     var rmin = Number(prm.rmin) > 10 ? Number(prm.rmin) : 150;
-    var relaxed = relaxCurvature(rawPath.pts, rmin, {});
-    var path = finishPath(resampleUniform(relaxed, 2), false);
+    var path;
+    if (useRelax) {
+      var relaxed = relaxCurvature(rawPath.pts, rmin, {});
+      path = finishPath(resampleUniform(relaxed, 2), false);
+    } else {
+      path = resampleUniform(rawPath.pts, 2);
+      path = finishPath(path, false);
+    }
     var L = Math.max(30, Math.abs(Number(prm.dw_x) || 200));            // 轴距
     var sa = steeringAngles(path, L);   // 初始航向 β₀ = ψ₀ (路径起点切线, d0=0)
     var n = path.n, j;
@@ -648,8 +658,9 @@
       cam: cam, traj: traj, trajQ: trajQ,
       checkpoints: filt.slice(1),
       iEff: ir, iReq: iReq,
-      relax: { rmin: rmin, pathRhoMin: pathRhoMin,
-               achieved: pathRhoMin >= rmin - 0.5, maxCheckpointDev: maxDev },
+      relax: { rmin: useRelax ? rmin : 0, pathRhoMin: pathRhoMin,
+               achieved: !useRelax || pathRhoMin >= rmin - 0.5, maxCheckpointDev: maxDev,
+               enabled: useRelax },
       stats: {
         length: path.length, segs: n,
         deltaMaxDeg: dMax * DEG,

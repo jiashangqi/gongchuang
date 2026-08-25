@@ -96,6 +96,7 @@
     bd_l: 360, bd_w: 280,
     D: 130, i: 38, e: 22, B: 16, db: 160, rr: 3,
     rmin: 150,        /* 方案A 急弯外扩: 最小转弯半径 mm (0=不启用) */
+    pathMode: 'relax', /* 'relax'=急弯外扩  |  'spline'=原始插值精确过点 */
     /* 发车方向不设参数: 由算法自动取路径起点切线 (β₀=ψ₀, 起步零转角);
      * 需要显式覆盖时仍可通过深链 ?p={dir_x,dir_y} 传入 */
     dw_x: -105, dw_y: -72.05,
@@ -765,7 +766,10 @@
     $('stLen').textContent = '路径 ' + fmt(st.length, 0) + ' mm · ' + (points.length) + ' 个打卡点' +
       (minTurn < thr ? ' · Rmin ' + fmt(minTurn, 0) + 'mm ⚠过急' : '') +
       (R.iSnapped ? ' · i 已整圈修正' : '') +
-      (R.relax && R.relax.rmin > 0 ? ' · 急弯外扩 rmin=' + fmt(R.relax.rmin, 0) + ' ✓' : '');
+      (R.relax && R.relax.enabled
+        ? ' · 算法: 急弯外扩 rmin=' + fmt(R.relax.rmin, 0) +
+          (R.relax.achieved ? ' ✓' : ' ⚠未完全达标')
+        : ' · 算法: 原始插值(过点)');
     $('stCam').textContent = '凸轮总转角 ' + fmt(camAng, 0) + '° · αmax ' + fmt(st.paMax, 1) + '°';
   }
 
@@ -921,6 +925,29 @@
       points.push({ x: last.x + 400, y: last.y });
       rebuildPointTable(); scheduleCalc();
     },
+    'insertpoint': function () {
+      /* 在选中行之前插入; 未选中时插到末尾 (同 添加点)。
+       * 插入点初值取前后两点的中点, 首点之前插入时沿
+       * 首点→次点方向前移 200mm。原序号及之后自动顺延。 */
+      var at = selIdx >= 0 ? selIdx : points.length;
+      var np;
+      if (points.length === 0) {
+        np = { x: 0, y: 0 };
+      } else if (at >= points.length) {
+        var last = points[points.length - 1];
+        np = { x: last.x + 400, y: last.y };
+      } else if (at === 0) {
+        var p0 = points[0], p1 = points[1] || p0;
+        var dx = p1.x - p0.x, dy = p1.y - p0.y, l = Math.hypot(dx, dy) || 1;
+        np = { x: p0.x - dx / l * 200, y: p0.y - dy / l * 200 };
+      } else {
+        var pa = points[at - 1], pb = points[at];
+        np = { x: (pa.x + pb.x) / 2, y: (pa.y + pb.y) / 2 };
+      }
+      points.splice(at, 0, np);
+      selIdx = at;
+      rebuildPointTable(); scheduleCalc();
+    },
     'fit': function () { zoomMode = 'fit'; drawPath(); },
     'zoom1': function () { zoomMode = '1:1'; drawPath(); },
     'togglegrid': function () {
@@ -989,6 +1016,7 @@
     });
 
     $('btnAddPt').addEventListener('click', function () { CMDS.addpoint(); });
+    $('btnInsertPt').addEventListener('click', function () { CMDS.insertpoint(); });
     $('btnDelLast').addEventListener('click', function () {
       if (points.pop() !== undefined) { selIdx = -1; rebuildPointTable(); scheduleCalc(); }
     });

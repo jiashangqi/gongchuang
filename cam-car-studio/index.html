@@ -125,6 +125,10 @@
           <tr><td class="lbl">凸轮基圆直径 d<sub>b</sub></td><td class="val"><input id="p_db" type="number" step="2" value="160"></td><td class="unit">mm</td></tr>
           <tr><td class="lbl">滚子半径 r<sub>r</sub> <a class="q" title="仅滚子型从动件使用 (滚子型工作廓线=理论廓线内偏置 rr); 平推型无偏置, 此项不影响图形">ⓘ</a></td><td class="val"><input id="p_rr" type="number" step="0.5" value="3"></td><td class="unit">mm</td></tr>
           <tr><td class="lbl">最小转弯半径 r<sub>min</sub> <a class="q" title="急弯外扩 (方案A): 路径上转弯半径 < 此值的弯道被替换为 半径=rmin 的圆弧+直线 (直-圆-直), 曲率严格 ≤ 1/rmin; 0 或留空 = 不启用外扩">ⓘ</a></td><td class="val"><input id="p_rmin" type="number" step="10" value="150"></td><td class="unit">mm</td></tr>
+          <tr><td class="lbl">路径算法 <a class="q" title="急弯外扩: 插值后把转弯半径小于 rmin 的弯道替换为 半径=rmin 圆弧 (曲率≤1/rmin, 会略微偏离打卡点); 原始插值: 样条直接过所有打卡点, 保留急弯 (转弯半径可很小)">ⓘ</a></td><td class="val" colspan="2"><select id="p_pathMode">
+              <option value="relax" selected>急弯外扩 (曲率 ≤ 1/r<sub>min</sub>)</option>
+              <option value="spline">原始插值 (精确过点)</option>
+            </select></td></tr>
         </table>
       </div>
 
@@ -144,6 +148,7 @@
         <div class="group-title">打卡点坐标 <span class="ghint">(第 1 个点为发车点, 发车方向由算法自动取路径起点切线; 末点回到发车点构成闭环; 路径 = 经过全部打卡点的三次样条插值, 固定步长重采样)</span></div>
         <div class="pt-tools">
           <button class="sbtn" id="btnAddPt">＋ 添加点</button>
+          <button class="sbtn" id="btnInsertPt" title="在选中行之前插入一个新点, 原序号及之后自动顺延">⇥ 插入点</button>
           <button class="sbtn" id="btnDelLast">－ 删除末行</button>
           <button class="sbtn" id="btnClearPts">清空</button>
           <span class="tflex"></span><span class="ghint" id="ptCount"></span>
