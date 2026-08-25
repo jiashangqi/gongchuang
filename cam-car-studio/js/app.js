@@ -95,6 +95,7 @@
   var DEFAULT_PARAMS = {
     bd_l: 360, bd_w: 280,
     D: 130, i: 38, e: 22, B: 16, db: 160, rr: 3,
+    rmin: 150,        /* 方案A 急弯外扩: 最小转弯半径 mm (0=不启用) */
     /* 发车方向不设参数: 由算法自动取路径起点切线 (β₀=ψ₀, 起步零转角);
      * 需要显式覆盖时仍可通过深链 ?p={dir_x,dir_y} 传入 */
     dw_x: -105, dw_y: -72.05,
@@ -725,9 +726,16 @@
     /* 样条路径: 最小转弯半径 (1/最大离散曲率) */
     var frEl = $('res_fr');
     if (frEl) {
-      frEl.textContent = isFinite(pathR)
-        ? 'R ' + fmt(pathR, 0) + ' mm · 样条插值'
-        : '— (全直线)';
+      var rx = R.relax;
+      if (rx && rx.rmin > 0) {
+        frEl.innerHTML = 'R ' + fmt(pathR, 0) + ' mm' +
+          ' <span class="dim" style="color:#98a0a8;font-size:10px">(目标 ≥ ' + fmt(rx.rmin, 0) + ' · 急弯外扩' +
+          (rx.achieved ? ' ✓) </span>' : ' <b style="color:#c0392b">未完全达标</b>)</span>');
+      } else {
+        frEl.textContent = isFinite(pathR)
+          ? 'R ' + fmt(pathR, 0) + ' mm · 样条插值'
+          : '— (全直线)';
+      }
     }
     /* 轨迹平滑性: 四测点轨迹最小转弯半径 */
     var thr = Math.max(120, 1.2 * Math.max(
@@ -756,7 +764,8 @@
     }
     $('stLen').textContent = '路径 ' + fmt(st.length, 0) + ' mm · ' + (points.length) + ' 个打卡点' +
       (minTurn < thr ? ' · Rmin ' + fmt(minTurn, 0) + 'mm ⚠过急' : '') +
-      (R.iSnapped ? ' · i 已整圈修正' : '');
+      (R.iSnapped ? ' · i 已整圈修正' : '') +
+      (R.relax && R.relax.rmin > 0 ? ' · 急弯外扩 rmin=' + fmt(R.relax.rmin, 0) + ' ✓' : '');
     $('stCam').textContent = '凸轮总转角 ' + fmt(camAng, 0) + '° · αmax ' + fmt(st.paMax, 1) + '°';
   }
 

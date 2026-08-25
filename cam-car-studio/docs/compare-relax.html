@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>方案A 急弯外扩对比</title>
+<style>
+  body { font-family: "Microsoft YaHei", sans-serif; background: #f5f6f8; margin: 16px; }
+  h2 { margin: 6px 0; }
+  .dim { color: #667; font-size: 13px; }
+  .row { display: flex; gap: 16px; flex-wrap: wrap; }
+  canvas { background: #fff; border: 1px solid #ccc; }
+  table { border-collapse: collapse; margin: 8px 0 16px; }
+  td, th { border: 1px solid #ccc; padding: 4px 10px; font-size: 13px; text-align: right; }
+  th { background: #eef; }
+  b.ok { color: #2e7d32; } b.bad { color: #c0392b; }
+</style>
+</head>
+<body>
+<h2>方案A: 急弯外扩 (直-圆-直 替换) — 对比</h2>
+<p class="dim">打卡点同源 (coordinate.csv, 16点): 发车点=末点 (410,420)。<br>
+红色 = 原始 C2 样条插值路径; 蓝色 = 外扩后路径 (rmin 可调)。两者起点/初始航向相同。</p>
+<div class="row">
+  <canvas id="cv" width="980" height="700"></canvas>
+  <div>
+    <label>最小转弯半径 rmin: <input id="rmin" type="range" min="80" max="400" step="10" value="150">
+    <b id="rminV">150</b> mm</label>
+    <table>
+      <tr><th></th><th>原始插值</th><th>外扩后</th></tr>
+      <tr><td>路径长度 mm</td><td id="l0"></td><td id="l1"></td></tr>
+      <tr><td>最小转弯半径 mm</td><td id="r0"></td><td id="r1"></td></tr>
+      <tr><td>前轮最大转角 °</td><td id="d0"></td><td id="d1"></td></tr>
+      <tr><td>打卡点最大偏差 mm</td><td>—</td><td id="dev"></td></tr>
+      <tr><td>曲率上限达标</td><td>—</td><td id="ach"></td></tr>
+    </table>
+    <p class="dim" id="note"></p>
+  </div>
+</div>
+<script src="../js/engine.js"></script>
+<script>
+const E = window.CamEngine;
+const raw = [[1,410,420],[2,365,670],[3,700,1580],[4,1440,1100],[5,3090,1410],[6,3170,1560],[7,3790,800],[8,4160,1440],[9,4660,1120],[10,5110,1630],[11,5560,1320],[12,5450,440],[13,4750,700],[14,3250,350],[15,2500,750],[16,410,420]];
+const PTS = raw.map(r => ({x: r[1], y: r[2]}));
+const PRM = { bd_l:360, bd_w:280, cartype:'flat', D:130, i:38, e:22, B:16, db:160, rr:3,
+  dw_x:-105, dw_y:-72.05, dn_x:-105, dn_y:110.8, rd_x:0, rd_y:20 };
+const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+const rminEl = document.getElementById('rmin');
+function macroMinRho(pts) {
+  let m = Infinity;
+  for (let i = 8; i < pts.length - 8; i++) {
+    const c = E.circCenter(pts[i-8], pts[i], pts[i+8]);
+    if (c && c.rho < m) m = c.rho;
+  }
+  return m;
+}
+function draw() {
+  const rmin = +rminEl.value;
+  document.getElementById('rminV').textContent = rmin;
+  const prm = Object.assign({}, PRM, {rmin});
+  const R = E.analyze(prm, PTS.slice());
+  const body = E.buildPath(PTS, 2, { forceOpen: true });
+  const pts0 = body.pts, pts1 = R.path.pts;
+  document.getElementById('l0').textContent = body.length.toFixed(0);
+  document.getElementById('l1').textContent = R.path.length.toFixed(0);
+  const m0 = macroMinRho(pts0), m1 = R.relax.pathRhoMin;
+  document.getElementById('r0').textContent = m0.toFixed(1);
+  document.getElementById('r1').innerHTML = m1.toFixed(1) + (R.relax.achieved ? ' <b class="ok">✓≥' + rmin + '</b>' : ' <b class="bad">未达标</b>');
+  document.getElementById('d0').textContent = (() => {
+    const s = E.steeringAngles(body, 105);
+    let mx = 0; for (let i=0;i<s.delta.length;i++) mx = Math.max(mx, Math.abs(s.delta[i]));
+    return (mx*E.DEG).toFixed(1);
+  })();
+  document.getElementById('d1').textContent = R.stats.deltaMaxDeg.toFixed(1);
+  document.getElementById('dev').textContent = R.relax.maxCheckpointDev.toFixed(1) + ' mm';
+  document.getElementById('ach').innerHTML = R.relax.achieved ? '<b class="ok">✓ 全部 ρ ≥ rmin</b>' : '<b class="bad">✗ 部分弯道仍急</b>';
+  document.getElementById('note').textContent =
+    '外扩前最小转弯半径 ' + m0.toFixed(0) + ' mm → 外扩后 ' + m1.toFixed(0) + ' mm; ' +
+    '路径长度变化 ' + ((R.path.length/body.length - 1)*100).toFixed(1) + '%';
+  // 绘制
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  // 包围盒
+  let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity;
+  pts1.concat(pts0).forEach(p => {
+    if (p.x<x0)x0=p.x; if (p.x>x1)x1=p.x; if (p.y<y0)y0=p.y; if (p.y>y1)y1=p.y;
+  });
+  const pad = 60, sc = Math.min((cv.width-2*pad)/(x1-x0), (cv.height-2*pad)/(y1-y0));
+  const fx = v => pad + (v-x0)*sc, fy = v => cv.height-pad - (v-y0)*sc;
+  function poly(pts, color, lw) {
+    ctx.strokeStyle = color; ctx.lineWidth = lw; ctx.beginPath();
+    pts.forEach((p,i) => i ? ctx.lineTo(fx(p.x), fy(p.y)) : ctx.moveTo(fx(p.x), fy(p.y)));
+    ctx.stroke();
+  }
+  poly(pts0, '#e74c3c', 2);
+  poly(pts1, '#2980b9', 2);
+  // 标注急弯位置 (外扩前 ρ<rmin 的簇中心)
+  for (let i = 8; i < pts0.length-8; i++) {
+    const c = E.circCenter(pts0[i-8], pts0[i], pts0[i+8]);
+    if (c && c.rho < rmin) {
+      ctx.fillStyle = '#e74c3c';
+      ctx.beginPath(); ctx.arc(fx(pts0[i].x), fy(pts0[i].y), 4, 0, 7); ctx.fill();
+    }
+  }
+  // 打卡点
+  ctx.fillStyle = '#333';
+  PTS.forEach((p,i) => {
+    ctx.beginPath(); ctx.arc(fx(p.x), fy(p.y), 4, 0, 7); ctx.fill();
+  });
+  ctx.fillStyle = '#555'; ctx.font = '13px sans-serif';
+  ctx.fillText('红: 原始插值  蓝: 外扩后 rmin=' + rmin + '  (点=打卡点, 红点=原始急弯)', pad, 22);
+}
+rminEl.addEventListener('input', draw);
+draw();
+</script>
+</body>
+</html>

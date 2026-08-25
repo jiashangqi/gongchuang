@@ -4,7 +4,11 @@
  * 运动学模型:
  *   1. 打卡点序列 -> C2 自然三次样条(弦长参数化) -> 参考路径 (前轮轨迹);
  *      第 1 个打卡点即发车点, 初始航向取路径起点切线 ψ₀ (起步零转角)
- *      (曲率连续, 避免折线样条节点处的曲率跳变传入转角/凸轮)
+ *      (曲率连续, 避免折线样条节点处的曲率跳变传入转角/凸轮);
+ *      首尾恰为同一点时仍按开路径处理 (发车点→末点, 不做环形闭合)
+ *   1b. 方案A 急弯外扩 (relaxCurvature): 最小转弯半径 < rmin 的弯道
+ *      沿外侧法向迭代外扩直至曲率达标, 再做等弧长重采样 ——
+ *      目标: 任意点曲率尽量小 (≤ 1/rmin) 的前提下路径最短
  *   2. 自行车模型 ODE:  dβ/ds = sin(ψ-β)/L , δ = ψ - β
  *      ψ: 前轮运动方向(路径切向角), β: 车身航向角 = 主动轮/从动轮
  *      连线法向(小车直走方向), L: 轴距(主动轮纵向偏距), δ: 前轮转角
@@ -147,18 +151,15 @@
   }
 
   /* ---------- 参考路径: 弧长表 s 与切向角 ψ ---------- */
-  function buildPath(ctrlPts, step) {
-    /* 闭合检测: 控制多边形首尾重合 (允许 ≤5mm 容差) */
-    var a0 = ctrlPts[0], az = ctrlPts[ctrlPts.length - 1];
-    var closed = ctrlPts.length >= 4 &&
-                 Math.hypot(az.x - a0.x, az.y - a0.y) <= 5;
-    var pts = splineSample(ctrlPts, step || 3, closed);
+  /* 由已采样的点列构建路径对象 (开路径: 首尾不按环形取切向) */
+  function finishPath(pts, closed) {
     var n = pts.length, i;
     var s = new Float64Array(n), psi = new Float64Array(n);
     for (i = 1; i < n; i++) {
       s[i] = s[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
     }
-    /* 闭合时首尾样本几乎重合 → 切向角按环形取中心差分, 消除端点假转角 */
+    /* 切向角取中心差分; 仅真正闭合时按环形索引, 首尾同点但视作
+     * 开路径 (发车点→末点) 时用线性差分即可 */
     var wrap = closed && Math.hypot(pts[n - 1].x - pts[0].x, pts[n - 1].y - pts[0].y) < 8;
     for (i = 0; i < n; i++) {
       var ia = wrap ? (i - 1 + n) % n : Math.max(i - 1, 0);
@@ -167,6 +168,176 @@
     }
     return { pts: pts, s: s, psi: psi, n: n, length: s[n - 1],
              closed: wrap, openLen: s[n - 1] };
+  }
+
+  function buildPath(ctrlPts, step, opts) {
+    /* 闭合检测: 控制多边形首尾重合 (允许 ≤5mm 容差);
+     * opts.forceOpen=true 时无条件按开路径 (首尾恰为同一点也算开) */
+    var forceOpen = opts && opts.forceOpen;
+    var a0 = ctrlPts[0], az = ctrlPts[ctrlPts.length - 1];
+    var closed = !forceOpen && ctrlPts.length >= 4 &&
+                 Math.hypot(az.x - a0.x, az.y - a0.y) <= 5;
+    var pts = splineSample(ctrlPts, step || 3, closed);
+    return finishPath(pts, closed);
+  }
+
+  /* ---------- 三点外接圆: 离散曲率半径与圆心 ----------
+   * 返回 {rho, cx, cy}; 三点近共线时返回 null (视为直线) */
+  function circCenter(a, b, c) {
+    var ax = b.x - a.x, ay = b.y - a.y;
+    var bx = c.x - a.x, by = c.y - a.y;
+    var cross = ax * by - ay * bx;
+    if (Math.abs(cross) < 1e-9) return null;
+    var l1 = ax * ax + ay * ay;
+    var l3 = bx * bx + by * by;
+    var u = (by * l1 - ay * l3) / (2 * cross);
+    var v = (ax * l3 - bx * l1) / (2 * cross);
+    var rho = Math.hypot(u, v);
+    if (rho < 1e-6) return null;
+    return { rho: rho, cx: a.x + u, cy: a.y + v };
+  }
+
+  /* ---------- 方案A: 急弯外扩 (最小转弯半径约束) ----------
+   * 把 ρ < rmin 的急弯段替换为"直-圆-直"结构:
+   *   直线 1 (沿入弯切线, 长 L1) + 半径 rmin 圆弧 (圆心在弯道
+   *   外侧, 扫过总转角 d) + 直线 2 (沿出弯切线, 长 L2)
+   * 曲率严格 ≤ 1/rmin (圆弧段恰为 1/rmin, 直线段为 0), 且与
+   * 两侧原路径 C1 连续。替换区两端 (A/B) 选取在曲率已安全
+   * (ρ ≥ 1.3·rmin) 的位置, M 逐步放大直到几何可行 (L1,L2>0)。
+   * 对所有超限簇迭代执行, 直到全部 ρ ≥ rmin 或达到轮数上限。
+   * opts: span(宏观曲率窗口, 默认15点≈30mm) maxRound(默认10) */
+  function relaxCurvature(pts, rmin, opts) {
+    var n = pts.length;
+    if (n < 10 || !(rmin > 0)) return pts;
+    var span = (opts && opts.span) || 15;
+    var maxRound = (opts && opts.maxRound) || 10;
+    var work = pts.slice();
+
+    function tangentAt(i) {
+      var a2 = Math.max(0, i - 1), b2 = Math.min(work.length - 1, i + 1);
+      return Math.atan2(work[b2].y - work[a2].y, work[b2].x - work[a2].x);
+    }
+    function rhoAt(i) {
+      var w = span;
+      var c2 = circCenter(work[i - w], work[i], work[i + w]);
+      return c2 ? c2.rho : Infinity;
+    }
+    function findClusters() {
+      var bad = new Array(work.length).fill(0);
+      for (var i = span; i < work.length - span; i++) {
+        if (rhoAt(i) < rmin) bad[i] = 1;
+      }
+      var segs = [], a2 = -1;
+      for (i = 0; i <= work.length; i++) {
+        if (bad[i] && a2 < 0) a2 = i;
+        if ((!bad[i] || i === work.length) && a2 >= 0) {
+          /* 只处理真实急弯簇: 长度 > 2·span (拼接处的伪微簇忽略) */
+          if (i - a2 > span * 2) segs.push([a2, i - 1]);
+          a2 = -1;
+        }
+      }
+      /* 按最严重 (簇内最小 ρ) 排序 */
+      segs.sort(function (s1, s2) {
+        var m1 = Infinity, m2 = Infinity, j;
+        for (j = Math.max(span, s1[0]); j <= Math.min(s1[1], work.length - span - 1); j++) {
+          var c1 = circCenter(work[j - span], work[j], work[j + span]);
+          if (c1 && c1.rho < m1) m1 = c1.rho;
+        }
+        for (j = Math.max(span, s2[0]); j <= Math.min(s2[1], work.length - span - 1); j++) {
+          var c2 = circCenter(work[j - span], work[j], work[j + span]);
+          if (c2 && c2.rho < m2) m2 = c2.rho;
+        }
+        return m1 - m2;
+      });
+      return segs;
+    }
+    /* 直-圆-直替换一个簇 [a..b], 返回新点列或 null */
+    function filletOne(a2, b2) {
+      var N = work.length;
+      for (var M = 40; M <= 700; M += 20) {
+        var ia = a2 - M, ib = b2 + M;
+        if (ia < 3 || ib >= N - 3) break;
+        if (!(rhoAt(ia) >= rmin * 1.3 && rhoAt(ib) >= rmin * 1.3)) continue;
+        var A = work[ia], B = work[ib];
+        var tA = tangentAt(ia), tB = tangentAt(ib);
+        var d = tB - tA;
+        while (d > Math.PI) d -= TAU; while (d < -Math.PI) d += TAU;
+        if (Math.abs(d) < 0.01 || Math.abs(d) > Math.PI * 0.95) continue;
+        var side = d > 0 ? 1 : -1;
+        var ca = Math.cos(tA), sa = Math.sin(tA), cb = Math.cos(tB), sb = Math.sin(tB);
+        var nAx = -sa * side, nAy = ca * side;
+        var rnx = nAx * Math.cos(d) - nAy * Math.sin(d);
+        var rny = nAx * Math.sin(d) + nAy * Math.cos(d);
+        var ex = B.x - A.x - rmin * (nAx - rnx), ey = B.y - A.y - rmin * (nAy - rny);
+        var det = ca * sb - sa * cb;
+        if (Math.abs(det) < 1e-9) continue;
+        var L1 = (ex * sb - ey * cb) / det, L2 = (ca * ey - sa * ex) / det;
+        if (L1 < 2 || L2 < 2) continue;
+        var C1 = { x: A.x + ca * L1, y: A.y + sa * L1 };
+        var C2 = { x: B.x - cb * L2, y: B.y - sb * L2 };
+        var Ox = C1.x + rmin * nAx, Oy = C1.y + rmin * nAy;
+        var ang1 = Math.atan2(C1.y - Oy, C1.x - Ox), ang2 = Math.atan2(C2.y - Oy, C2.x - Ox);
+        var da = ang2 - ang1;
+        while (da > Math.PI) da -= TAU; while (da < -Math.PI) da += TAU;
+        if (Math.sign(da) !== Math.sign(d) || Math.abs(da) < 0.01) continue;
+        var head = [{ x: A.x, y: A.y }];
+        var hlen = Math.hypot(C1.x - A.x, C1.y - A.y);
+        var k;
+        for (k = 1; k * 2 < hlen; k++) head.push({ x: A.x + ca * 2 * k, y: A.y + sa * 2 * k });
+        head.push({ x: C1.x, y: C1.y });
+        var cnt = Math.max(1, Math.ceil(Math.abs(da) * rmin / 2));
+        var arc = [];
+        for (k = 0; k < cnt; k++) {
+          var ag = ang1 + da * k / cnt;
+          arc.push({ x: Ox + rmin * Math.cos(ag), y: Oy + rmin * Math.sin(ag) });
+        }
+        arc.push({ x: C2.x, y: C2.y });
+        var tail = [{ x: C2.x, y: C2.y }];
+        var tlen = Math.hypot(B.x - C2.x, B.y - C2.y);
+        for (k = 1; k * 2 < tlen; k++) tail.push({ x: C2.x + cb * 2 * k, y: C2.y + sb * 2 * k });
+        tail.push({ x: B.x, y: B.y });
+        return work.slice(0, ia).concat(head, arc.slice(1), tail.slice(1), work.slice(ib + 1));
+      }
+      return null;
+    }
+
+    /* 每一轮: 按严重度依次处理所有簇, 单个失败跳过继续, 
+       * 处理成功后重扫簇 (索引变化) */
+    for (var rnd = 0; rnd < maxRound; rnd++) {
+      var segs = findClusters();
+      if (!segs.length) break;
+      var done = false;
+      for (var si = 0; si < segs.length && !done; si++) {
+        var out = filletOne(segs[si][0], segs[si][1]);
+        if (out) { work = out; done = true; }
+      }
+      if (!done) break;   /* 本轮无任何簇可替换 → 停止 */
+    }
+    return work;
+  }
+
+  /* ---------- 等弧长重采样 (对稠密点列按固定步长取样本) ---------- */
+  function resampleUniform(pts, step) {
+    var n = pts.length;
+    if (n < 3) return pts.map(function (p) { return { x: p.x, y: p.y }; });
+    var seg = new Float64Array(n);
+    var i;
+    for (i = 1; i < n; i++) {
+      seg[i] = seg[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+    }
+    var L = seg[n - 1], out = [], j = 0, s = 0;
+    while (s < L - 1e-9) {
+      while (j < n - 2 && seg[j + 1] < s) j++;
+      var h = seg[j + 1] - seg[j];
+      var t = h > 1e-9 ? (s - seg[j]) / h : 0;
+      out.push({
+        x: pts[j].x + (pts[j + 1].x - pts[j].x) * t,
+        y: pts[j].y + (pts[j + 1].y - pts[j].y) * t
+      });
+      s += Math.max(step || 2, 0.5);
+    }
+    out.push({ x: pts[n - 1].x, y: pts[n - 1].y });
+    return out;
   }
 
   /* ---------- 车身航向积分 (RK2) 与前轮转角 ----------
@@ -393,7 +564,16 @@
       if (Math.hypot(ctrl[i].x - q.x, ctrl[i].y - q.y) > 1) filt.push(ctrl[i]);
     }
 
-    var path = buildPath(filt, 2);
+    /* 路径构建 (开路径: 首尾恰为同一点也只按 发车点→末点 处理):
+     *   1. C2 自然三次样条插值 (≈2mm 近似等弧长采样)
+     *   2. 方案A 迭代外扩: 最小转弯半径 < rmin 的急弯沿外侧法向外扩,
+     *      逐轮重算曲率直到全部达标 (ρ≥rmin 或迭代上限)
+     *   3. 等弧长重采样, 保证下游 δ(s)/凸轮 θ=2s/(D·i) 的均匀弧长参数
+     * rmin: prm.rmin (mm), 默认 150 —— 可视为"最大曲率界限"的倒数 */
+    var rawPath = buildPath(filt, 2, { forceOpen: true });
+    var rmin = Number(prm.rmin) > 10 ? Number(prm.rmin) : 150;
+    var relaxed = relaxCurvature(rawPath.pts, rmin, {});
+    var path = finishPath(resampleUniform(relaxed, 2), false);
     var L = Math.max(30, Math.abs(Number(prm.dw_x) || 200));            // 轴距
     var sa = steeringAngles(path, L);   // 初始航向 β₀ = ψ₀ (路径起点切线, d0=0)
     var n = path.n, j;
@@ -441,11 +621,35 @@
       if (trajQ[k].rhoMin < minTurn) minTurn = trajQ[k].rhoMin;
     });
 
+    /* 外扩后实际最小转弯半径 (路径点列) 与 打卡点对路径的偏差 */
+    var pathRhoMin = Infinity;
+    for (var pi = 8; pi < path.pts.length - 8; pi++) {
+      var cc = circCenter(path.pts[pi - 8], path.pts[pi], path.pts[pi + 8]);
+      if (cc && cc.rho < pathRhoMin) pathRhoMin = cc.rho;
+    }
+    var maxDev = 0;
+    for (var ci = 0; ci < filt.length; ci++) {
+      var bd = Infinity;
+      for (var pj = 1; pj < path.pts.length; pj++) {
+        var vx = path.pts[pj].x - path.pts[pj - 1].x;
+        var vy = path.pts[pj].y - path.pts[pj - 1].y;
+        var wx = filt[ci].x - path.pts[pj - 1].x;
+        var wy = filt[ci].y - path.pts[pj - 1].y;
+        var tl = Math.max(1e-9, vx * vx + vy * vy);
+        var t = clamp((wx * vx + wy * vy) / tl, 0, 1);
+        var dist = Math.hypot(wx - vx * t, wy - vy * t);
+        if (dist < bd) bd = dist;
+      }
+      if (bd > maxDev) maxDev = bd;
+    }
+
     return {
       path: path, beta: sa.beta, delta: sa.delta, h: h, theta: theta,
       cam: cam, traj: traj, trajQ: trajQ,
       checkpoints: filt.slice(1),
       iEff: ir, iReq: iReq,
+      relax: { rmin: rmin, pathRhoMin: pathRhoMin,
+               achieved: pathRhoMin >= rmin - 0.5, maxCheckpointDev: maxDev },
       stats: {
         length: path.length, segs: n,
         deltaMaxDeg: dMax * DEG,
@@ -463,8 +667,12 @@
   return {
     TAU: TAU, DEG: DEG, wrapPi: wrapPi,
     smoothPolyline: smoothPolyline, splineSample: splineSample,
-    buildPath: buildPath, steeringAngles: steeringAngles,
+    buildPath: buildPath, finishPath: finishPath,
+    circCenter: circCenter, relaxCurvature: relaxCurvature,
+    resampleUniform: resampleUniform,
+    steeringAngles: steeringAngles,
     tracePoint: tracePoint, trackQuality: trackQuality,
-    buildCam: buildCam, analyze: analyze
+    buildCam: buildCam, analyze: analyze,
+    relaxCurvature: relaxCurvature, resampleUniform: resampleUniform
   };
 });
